@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Empty-state welcome in the main pane when no note is open (new vault,
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
+
+## [1.0.2] - 2026-12-19
+
+### Added
+
 - In-app updates: a Settings "Check for updates" button checks for a new
   signed release via the Tauri updater (GitHub Releases `latest.json`),
   shows download progress/status in Settings, then installs the update and
