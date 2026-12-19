@@ -10,6 +10,7 @@ export interface NoteSummary {
 export interface ResolvedSettings {
   vaultPath: string;
   autostart: boolean;
+  sidebarWidth: number | null;
 }
 
 /** Display title: first heading, else first non-empty line, else filename stem. */

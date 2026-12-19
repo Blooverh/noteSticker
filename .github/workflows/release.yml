@@ -23,7 +23,7 @@ jobs:
           - os: macos-latest
             args: "--target universal-apple-darwin"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 22

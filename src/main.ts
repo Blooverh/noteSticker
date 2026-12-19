@@ -28,7 +28,6 @@ function el<T extends HTMLElement>(id: string): T {
 
 const searchEl = el<HTMLInputElement>("search");
 const noteListEl = el<HTMLElement>("note-list");
-const emptyStateEl = el<HTMLElement>("empty-state");
 const notePaneEl = el<HTMLElement>("note-pane");
 const filenameInput = el<HTMLInputElement>("filename-input");
 const saveStatusEl = el<HTMLElement>("save-status");
@@ -41,6 +40,7 @@ const autostartToggle = el<HTMLInputElement>("autostart-toggle");
 const pinNoteBtn = el<HTMLButtonElement>("pin-note");
 const previewToggleBtn = el<HTMLButtonElement>("preview-toggle");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
+const sidebarResizer = el<HTMLElement>("sidebar-resizer");
 
 let notes: NoteSummary[] = [];
 let currentFilename: string | null = null;
@@ -48,6 +48,23 @@ let savedContent = "";
 let previewMode = false;
 let alwaysOnTop = false;
 let conflictDiskContent: string | null = null;
+
+// Sidebar width bounds mirror the backend clamp in `set_sidebar_width`.
+const SIDEBAR_MIN_WIDTH = 180;
+const SIDEBAR_MAX_WIDTH = 520;
+let sidebarWidth = 262;
+
+function setSidebarWidth(width: number): void {
+  sidebarWidth = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
+  document.documentElement.style.setProperty("--sidebar-width", `${sidebarWidth}px`);
+  sidebarResizer.setAttribute("aria-valuenow", String(sidebarWidth));
+}
+
+const scheduleSidebarWidthSave = debounce(() => {
+  void invoke("set_sidebar_width", { width: sidebarWidth }).catch((err) =>
+    console.error("set_sidebar_width failed", err),
+  );
+}, 400);
 
 const editorView = new EditorView({
   parent: editorEl,
@@ -126,7 +143,6 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
   }
 
   const hasNotes = notes.length > 0;
-  emptyStateEl.hidden = hasNotes;
   notePaneEl.hidden = !hasNotes || currentFilename === null;
   renderList();
 
@@ -195,7 +211,6 @@ async function openNote(filename: string): Promise<void> {
     setEditorContent(content);
     filenameInput.value = filename.replace(/\.md$/i, "");
     notePaneEl.hidden = false;
-    emptyStateEl.hidden = true;
     updatePinButton();
     updateWordCount();
     setStatus("Saved");
@@ -252,10 +267,7 @@ async function deleteCurrent(): Promise<void> {
   await refreshList();
   const next = notes[0];
   if (next) await openNote(next.filename);
-  else {
-    notePaneEl.hidden = true;
-    emptyStateEl.hidden = false;
-  }
+  else notePaneEl.hidden = true;
 }
 
 async function renameCurrent(): Promise<void> {
@@ -347,6 +359,7 @@ async function loadSettings(): Promise<void> {
     vaultPathEl.textContent = settings.vaultPath;
     vaultPathEl.title = settings.vaultPath;
     autostartToggle.checked = settings.autostart;
+    if (settings.sidebarWidth != null) setSidebarWidth(settings.sidebarWidth);
   } catch (err) {
     console.error("get_settings failed", err);
   }
@@ -354,8 +367,40 @@ async function loadSettings(): Promise<void> {
 
 async function init(): Promise<void> {
   el<HTMLButtonElement>("new-note").addEventListener("click", () => void createNote());
-  el<HTMLButtonElement>("empty-new-note").addEventListener("click", () => void createNote());
   searchEl.addEventListener("input", renderList);
+
+  sidebarResizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    sidebarResizer.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-sidebar");
+    const startX = e.clientX;
+    const startWidth = sidebarWidth;
+    const onMove = (ev: PointerEvent) => {
+      setSidebarWidth(startWidth + ev.clientX - startX);
+      scheduleSidebarWidthSave();
+    };
+    const onUp = () => {
+      document.body.classList.remove("resizing-sidebar");
+      sidebarResizer.removeEventListener("pointermove", onMove);
+      sidebarResizer.removeEventListener("pointerup", onUp);
+      sidebarResizer.removeEventListener("pointercancel", onUp);
+    };
+    sidebarResizer.addEventListener("pointermove", onMove);
+    sidebarResizer.addEventListener("pointerup", onUp);
+    sidebarResizer.addEventListener("pointercancel", onUp);
+  });
+  sidebarResizer.addEventListener("keydown", (e) => {
+    let next: number | null = null;
+    if (e.key === "ArrowLeft") next = sidebarWidth - 16;
+    else if (e.key === "ArrowRight") next = sidebarWidth + 16;
+    else if (e.key === "Home") next = SIDEBAR_MIN_WIDTH;
+    else if (e.key === "End") next = SIDEBAR_MAX_WIDTH;
+    if (next === null) return;
+    e.preventDefault();
+    setSidebarWidth(next);
+    scheduleSidebarWidthSave();
+  });
 
   filenameInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
