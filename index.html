@@ -113,6 +113,23 @@
               <input id="autostart-toggle" type="checkbox" />
               Launch at login
             </label>
+            <div class="update-setting">
+              <span class="setting-label">App updates</span>
+              <div class="settings-row">
+                <button id="check-for-updates" type="button">
+                  Check for updates
+                </button>
+                <button id="install-update" type="button" hidden>
+                  Install update
+                </button>
+              </div>
+              <p
+                id="update-status"
+                class="hint"
+                role="status"
+                aria-live="polite"
+              ></p>
+            </div>
             <p class="hint">
               Global shortcuts: show/hide and new-note work from anywhere
               (see tray menu).

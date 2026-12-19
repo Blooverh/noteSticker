@@ -5,8 +5,11 @@ import { EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 
 import {
   debounce,
@@ -22,6 +25,11 @@ import {
   type ResolvedSettings,
 } from "./lib/notes";
 import { renderPreview } from "./lib/preview";
+import {
+  downloadProgressText,
+  formatUpdateAvailableText,
+  formatUpToDateText,
+} from "./lib/updates";
 import "./style.css";
 
 function el<T extends HTMLElement>(id: string): T {
@@ -41,6 +49,9 @@ const conflictBanner = el<HTMLElement>("conflict-banner");
 const wordCountEl = el<HTMLElement>("word-count");
 const vaultPathEl = el<HTMLElement>("vault-path");
 const autostartToggle = el<HTMLInputElement>("autostart-toggle");
+const checkForUpdatesBtn = el<HTMLButtonElement>("check-for-updates");
+const installUpdateBtn = el<HTMLButtonElement>("install-update");
+const updateStatusEl = el<HTMLElement>("update-status");
 const pinNoteBtn = el<HTMLButtonElement>("pin-note");
 const previewToggleBtn = el<HTMLButtonElement>("preview-toggle");
 const splitToggleBtn = el<HTMLButtonElement>("split-preview-toggle");
@@ -80,6 +91,14 @@ const SIDEBAR_MAX_WIDTH = 520;
 let sidebarWidth = 262;
 
 let persistedAccentTheme: AccentTheme = "yellow";
+
+// --- In-app updater state (manual check only; no startup auto-check). ---
+// Holds the Update announced by the last successful check, so the Install
+// button can downloadAndInstall it later. The Rust-side resource is closed
+// when a new check supersedes it (see checkForUpdates).
+let pendingUpdate: Update | null = null;
+let updateCheckInFlight = false;
+let updateInstallInFlight = false;
 
 function applyAccentTheme(theme: unknown): AccentTheme {
   const normalized = normalizeAccentTheme(theme);
@@ -596,6 +615,122 @@ async function handleExternalChange(filenames: string[]): Promise<void> {
   }
 }
 
+function setUpdateStatus(text: string): void {
+  updateStatusEl.textContent = text;
+}
+
+// Best-effort current app version for status messages: outside the Tauri
+// webview (or if the permission is unavailable) this simply yields null
+// and the version is omitted rather than failing the whole check.
+async function getCurrentAppVersionBestEffort(): Promise<string | null> {
+  try {
+    return await getVersion();
+  } catch {
+    return null;
+  }
+}
+
+async function checkForUpdates(): Promise<void> {
+  if (updateCheckInFlight || updateInstallInFlight) return;
+  updateCheckInFlight = true;
+  checkForUpdatesBtn.disabled = true;
+  installUpdateBtn.disabled = true;
+  installUpdateBtn.hidden = true;
+  setUpdateStatus("Checking for updates…");
+  // Supersede any announcement from a previous check: release its
+  // Rust-side resource before asking again.
+  const previousUpdate = pendingUpdate;
+  pendingUpdate = null;
+  if (previousUpdate) {
+    try {
+      await previousUpdate.close();
+    } catch (err) {
+      console.error("previous update close failed", err);
+    }
+  }
+  try {
+    const update = await check();
+    if (!update) {
+      const currentVersion = await getCurrentAppVersionBestEffort();
+      setUpdateStatus(formatUpToDateText(currentVersion));
+      return;
+    }
+    pendingUpdate = update;
+    let currentVersion: string | null = update.currentVersion;
+    if (!currentVersion?.trim()) {
+      currentVersion = await getCurrentAppVersionBestEffort();
+    }
+    setUpdateStatus(
+      formatUpdateAvailableText({ version: update.version, currentVersion }),
+    );
+    installUpdateBtn.hidden = false;
+  } catch (err) {
+    console.error("update check failed", err);
+    pendingUpdate = null;
+    installUpdateBtn.hidden = true;
+    setUpdateStatus("Could not check for updates. Try again later.");
+  } finally {
+    updateCheckInFlight = false;
+    checkForUpdatesBtn.disabled = false;
+    installUpdateBtn.disabled = pendingUpdate === null;
+  }
+}
+
+async function installPendingUpdate(): Promise<void> {
+  if (updateInstallInFlight || updateCheckInFlight) return;
+  const update = pendingUpdate;
+  if (!update) return;
+  updateInstallInFlight = true;
+  checkForUpdatesBtn.disabled = true;
+  installUpdateBtn.disabled = true;
+  try {
+    // Protect user data before anything is downloaded or the app restarts:
+    // a pending external-edit conflict owns the disk version until the
+    // user chooses, and unsaved typing must reach disk first (the same
+    // guards as note switching). Aborting leaves pendingUpdate in place
+    // so the user can retry once the note is saved/resolved.
+    if (conflictDiskContent !== null) {
+      setUpdateStatus("Resolve the conflict first");
+      return;
+    }
+    if (isDirty()) {
+      const flushed = await flushSave();
+      if (!flushed) {
+        setUpdateStatus("Could not save before installing the update.");
+        return;
+      }
+    }
+    let downloadedBytes = 0;
+    let totalBytes: number | null = null;
+    try {
+      await update.downloadAndInstall((event) => {
+        switch (event.event) {
+          case "Started":
+            totalBytes = event.data.contentLength ?? null;
+            setUpdateStatus(downloadProgressText(downloadedBytes, totalBytes));
+            break;
+          case "Progress":
+            downloadedBytes += event.data.chunkLength;
+            setUpdateStatus(downloadProgressText(downloadedBytes, totalBytes));
+            break;
+          case "Finished":
+            setUpdateStatus("Update downloaded. Restarting…");
+            break;
+        }
+      });
+      setUpdateStatus("Update downloaded. Restarting…");
+      await relaunch();
+    } catch (err) {
+      console.error("update download/install failed", err);
+      setUpdateStatus("Update failed. Try again later.");
+    }
+  } finally {
+    updateInstallInFlight = false;
+    checkForUpdatesBtn.disabled = false;
+    installUpdateBtn.disabled = pendingUpdate === null;
+  }
+}
+
 async function loadSettings(): Promise<void> {
   try {
     const settings = await invoke<ResolvedSettings>("get_settings");
@@ -795,6 +930,10 @@ async function init(): Promise<void> {
       autostartToggle.checked = !enabled;
     }
   });
+
+  // Manual update check only — deliberately no auto-check on startup.
+  checkForUpdatesBtn.addEventListener("click", () => void checkForUpdates());
+  installUpdateBtn.addEventListener("click", () => void installPendingUpdate());
 
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;

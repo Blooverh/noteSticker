@@ -25,3 +25,6 @@ NoteSticker/
 # starter.md is the committed exception forkers copy to create their own.
 .opencode/agents/*
 !.opencode/agents/starter.md
+
+# Local updater explainer (documents key locations/setup): keep untracked.
+/UPDATER.md
