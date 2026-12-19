@@ -538,6 +538,22 @@ body.resizing-sidebar * {
   cursor: pointer;
 }
 
+.update-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#install-update[hidden] {
+  display: none;
+}
+
+#check-for-updates:disabled,
+#install-update:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .hint {
   margin: 0;
   font-size: 12px;

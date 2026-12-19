@@ -44,6 +44,13 @@
     ],
     "category": "Productivity",
     "shortDescription": "Quick Markdown notes that live in your tray",
-    "longDescription": "NoteSticker is a background quick-note app. Every note is a plain Markdown .md file in your vault folder - export, sync, or open it anywhere."
+    "longDescription": "NoteSticker is a background quick-note app. Every note is a plain Markdown .md file in your vault folder - export, sync, or open it anywhere.",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE3RDBFNDhFREY4MjBBRDIKUldUU0NvTGZqdVRRcC8wVThQeUUwTDRLaEd1SUoxc3ZYd3EvSnFwNXBSaVBORGVDam50NTdYekIK",
+      "endpoints": ["https://github.com/Blooverh/noteSticker/releases/latest/download/latest.json"]
+    }
   }
 }
