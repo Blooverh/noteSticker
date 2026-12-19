@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(MAX_PDF_SIZE_BYTES, 100 * 1024 * 1024);
         let external = temp_vault();
         let source = external.path().join("big.pdf");
-        fs::write(&source, &[0u8; 8]).unwrap();
+        fs::write(&source, [0u8; 8]).unwrap();
 
         // Exactly at the limit is accepted; over the limit is rejected
         // before reading, with the limit mentioned in the error.
