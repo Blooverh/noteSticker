@@ -4,7 +4,7 @@ pub mod tray;
 pub mod vault;
 pub mod watcher;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -170,6 +170,16 @@ fn create_note(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
     let vault_path = inner.vault_path.clone();
     let filename = vault::create_note(&vault_path)?;
+    inner.metadata.last_opened = Some(filename.clone());
+    let _ = save_metadata(&inner);
+    Ok(filename)
+}
+
+#[tauri::command]
+fn import_note(state: tauri::State<'_, AppState>, source_path: String) -> Result<String, String> {
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let vault_path = inner.vault_path.clone();
+    let filename = vault::import_note(&vault_path, Path::new(&source_path))?;
     inner.metadata.last_opened = Some(filename.clone());
     let _ = save_metadata(&inner);
     Ok(filename)
@@ -370,6 +380,7 @@ pub fn run() {
             read_note,
             write_note,
             create_note,
+            import_note,
             delete_note,
             rename_note,
             export_note,

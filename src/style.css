@@ -280,16 +280,12 @@ body.resizing-sidebar * {
 }
 
 .brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  flex: 0 0 auto;
   width: 26px;
   height: 26px;
   border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-  font-size: 15px;
+  background: url("../src-tauri/icons/128x128.png") center / contain no-repeat;
 }
 
 .brand-name {
@@ -699,6 +695,88 @@ body.resizing-sidebar * {
   background: var(--banner-bg);
   border-bottom: 1px solid var(--panel-border);
   font-size: 13px;
+}
+
+/* Author display:flex overrides UA [hidden] { display: none };
+   without this, hidden=true would not hide these. */
+#conflict-banner[hidden],
+#note-pane[hidden],
+#empty-state[hidden] {
+  display: none;
+}
+
+/* Empty state: shown whenever no note is open (see syncEmptyState). */
+#empty-state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+#empty-state-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+#empty-state-message {
+  margin: 0;
+  max-width: 420px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.empty-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.empty-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 190px;
+  padding: 18px 14px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.empty-option:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+.empty-option-icon {
+  display: block;
+  color: var(--accent);
+}
+
+.empty-option-label {
+  font-weight: 600;
+}
+
+.empty-option-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+#empty-state-error {
+  margin: 16px 0 0;
+  max-width: 420px;
+  font-size: 13px;
+  color: var(--danger);
 }
 
 #editor-area {

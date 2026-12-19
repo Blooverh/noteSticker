@@ -9,7 +9,7 @@
     <div id="app">
       <aside id="sidebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">N</span>
+          <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-name">NoteSticker</span>
         </div>
 
@@ -346,6 +346,59 @@
             <span>Ctrl/Cmd+P preview · Ctrl/Cmd+S save · Ctrl/Cmd+N new note</span>
           </div>
         </div>
+        <section id="empty-state" hidden>
+          <h2 id="empty-state-title">No notes yet</h2>
+          <p id="empty-state-message">
+            Create your first note, or import an existing Markdown file into this vault.
+          </p>
+          <div class="empty-options">
+            <button id="empty-create" class="empty-option" type="button">
+              <svg
+                class="empty-option-icon"
+                xmlns="http://www.w3.org/2000/svg"
+                width="30"
+                height="30"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                <path d="M9 10h6" />
+                <path d="M12 7v6" />
+              </svg>
+              <span class="empty-option-label">Create new note</span>
+              <span class="empty-option-desc">Start with a blank note</span>
+            </button>
+            <button id="empty-import" class="empty-option" type="button">
+              <svg
+                class="empty-option-icon"
+                xmlns="http://www.w3.org/2000/svg"
+                width="30"
+                height="30"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
+                <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+              </svg>
+              <span class="empty-option-label">Import a file</span>
+              <span class="empty-option-desc">Open an existing .md from your computer</span>
+            </button>
+          </div>
+          <p id="empty-state-error" role="alert" hidden></p>
+        </section>
       </main>
     </div>
     <script type="module" src="/src/main.ts"></script>

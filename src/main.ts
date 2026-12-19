@@ -45,6 +45,12 @@ const pinNoteBtn = el<HTMLButtonElement>("pin-note");
 const previewToggleBtn = el<HTMLButtonElement>("preview-toggle");
 const splitToggleBtn = el<HTMLButtonElement>("split-preview-toggle");
 const editorAreaEl = el<HTMLElement>("editor-area");
+const emptyStateEl = el<HTMLElement>("empty-state");
+const emptyStateTitleEl = el<HTMLElement>("empty-state-title");
+const emptyStateMessageEl = el<HTMLElement>("empty-state-message");
+const emptyStateErrorEl = el<HTMLElement>("empty-state-error");
+const emptyCreateBtn = el<HTMLButtonElement>("empty-create");
+const emptyImportBtn = el<HTMLButtonElement>("empty-import");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
 const sidebarResizer = el<HTMLElement>("sidebar-resizer");
 const accentSwatches = document.querySelectorAll<HTMLButtonElement>(".accent-swatch");
@@ -217,6 +223,34 @@ async function flushSave(opts: { force?: boolean } = {}): Promise<boolean> {
   }
 }
 
+// Single writer for the empty state. Invariant: the empty state is
+// visible exactly when the note pane is hidden. Call after every
+// `notePaneEl.hidden` assignment (refreshList, openNote, deleteCurrent).
+// Also owns the dynamic copy (empty vault vs. notes-but-none-open) and
+// clears any stale import error whenever the empty state hides.
+function syncEmptyState(): void {
+  const showEmpty = notePaneEl.hidden;
+  emptyStateEl.hidden = !showEmpty;
+  if (!showEmpty) {
+    setEmptyStateError(null);
+    return;
+  }
+  if (notes.length === 0) {
+    emptyStateTitleEl.textContent = "No notes yet";
+    emptyStateMessageEl.textContent =
+      "Create your first note, or import an existing Markdown file into this vault.";
+  } else {
+    emptyStateTitleEl.textContent = "No note open";
+    emptyStateMessageEl.textContent =
+      "Select a note from the list, or create a new one. You can also import an existing Markdown file.";
+  }
+}
+
+function setEmptyStateError(message: string | null): void {
+  emptyStateErrorEl.textContent = message ?? "";
+  emptyStateErrorEl.hidden = message === null;
+}
+
 async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void> {
   try {
     const fresh = await invoke<NoteSummary[]>("list_notes");
@@ -228,17 +262,20 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
     msg.className = "list-empty";
     msg.textContent = "Could not read the vault folder.";
     noteListEl.appendChild(msg);
+    syncEmptyState();
     return;
   }
 
   const hasNotes = notes.length > 0;
   notePaneEl.hidden = !hasNotes || currentFilename === null;
+  syncEmptyState();
   renderList();
 
   if (!opts.keepSelection && currentFilename && !notes.some((n) => n.filename === currentFilename)) {
     currentFilename = null;
   }
   if (!opts.keepSelection) notePaneEl.hidden = !hasNotes || currentFilename === null;
+  syncEmptyState();
 }
 
 function renderList() {
@@ -308,6 +345,7 @@ async function openNote(filename: string): Promise<void> {
     setEditorContent(content);
     filenameInput.value = filename.replace(/\.md$/i, "");
     notePaneEl.hidden = false;
+    syncEmptyState();
     updatePinButton();
     updateWordCount();
     setStatus("Saved");
@@ -347,6 +385,38 @@ async function createNote(): Promise<void> {
   }
 }
 
+// Copies a picked .md file into the vault (backend) and opens the copy.
+// Always opens the filename RETURNED by import_note — it may have been
+// sanitized or deduped (e.g. note-2.md) and differ from the source name.
+async function importNote(): Promise<void> {
+  setEmptyStateError(null);
+  try {
+    const selected = await openDialog({
+      multiple: false,
+      title: "Import Markdown file",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    if (!selected || typeof selected !== "string") return; // picker cancelled
+    const filename = await invoke<string>("import_note", { sourcePath: selected });
+    currentFilename = null; // force openNote to run, as in createNote
+    await refreshList();
+    await openNote(filename);
+    await refreshList({ keepSelection: true });
+  } catch (err) {
+    console.error("import_note failed", err);
+    const detail =
+      typeof err === "string" && err
+        ? err
+        : err instanceof Error && err.message
+          ? err.message
+          : "";
+    setEmptyStateError(
+      detail ? `Import failed: ${detail}` : "Import failed. Please choose a Markdown (.md) file and try again.",
+    );
+    syncEmptyState(); // remain in the empty state
+  }
+}
+
 async function deleteCurrent(): Promise<void> {
   if (!currentFilename) return;
   const confirmed = await ask(`Delete "${currentFilename}"? This cannot be undone.`, {
@@ -374,7 +444,10 @@ async function deleteCurrent(): Promise<void> {
   await refreshList();
   const next = notes[0];
   if (next) await openNote(next.filename);
-  else notePaneEl.hidden = true;
+  else {
+    notePaneEl.hidden = true;
+    syncEmptyState();
+  }
 }
 
 async function renameCurrent(): Promise<void> {
@@ -537,7 +610,13 @@ async function loadSettings(): Promise<void> {
 }
 
 async function init(): Promise<void> {
+  syncEmptyState(); // startup: note pane starts hidden, so show the empty state
   el<HTMLButtonElement>("new-note").addEventListener("click", () => void createNote());
+  emptyCreateBtn.addEventListener("click", () => {
+    setEmptyStateError(null);
+    void createNote();
+  });
+  emptyImportBtn.addEventListener("click", () => void importNote());
   searchEl.addEventListener("input", renderList);
 
   sidebarResizer.addEventListener("pointerdown", (e) => {
