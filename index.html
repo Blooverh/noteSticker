@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NoteSticker</title>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">N</span>
+          <span class="brand-name">NoteSticker</span>
+        </div>
+
+        <input
+          id="search"
+          type="search"
+          placeholder="Search notes…"
+          aria-label="Search notes"
+        />
+
+        <button id="new-note" class="primary-btn" type="button">
+          + New note
+        </button>
+
+        <nav id="note-list" aria-label="Notes"></nav>
+
+        <details id="settings-panel">
+          <summary>Settings</summary>
+          <div class="settings-body">
+            <div class="vault-row">
+              <span class="setting-label">Vault folder</span>
+              <span id="vault-path" class="vault-path" title=""></span>
+            </div>
+            <div class="settings-row">
+              <button id="change-vault" type="button">Change folder…</button>
+              <button id="open-vault" type="button">Open folder</button>
+            </div>
+            <label class="checkbox-row">
+              <input id="autostart-toggle" type="checkbox" />
+              Launch at login
+            </label>
+            <p class="hint">
+              Global shortcuts: show/hide and new-note work from anywhere
+              (see tray menu).
+            </p>
+          </div>
+        </details>
+      </aside>
+
+      <main id="main-pane">
+        <div id="empty-state" hidden>
+          <h2>No notes yet</h2>
+          <p>Create your first Markdown note to get started.</p>
+          <button id="empty-new-note" class="primary-btn" type="button">
+            + New note
+          </button>
+        </div>
+
+        <div id="note-pane" hidden>
+          <div id="toolbar">
+            <input
+              id="filename-input"
+              type="text"
+              aria-label="Note file name"
+              title="Rename file (change name and press Enter)"
+            />
+            <span id="save-status" role="status"></span>
+            <div class="toolbar-actions">
+              <button id="pin-note" type="button" aria-pressed="false" title="Pin this note to the top of the list">
+                Pin note
+              </button>
+              <button id="preview-toggle" type="button" title="Toggle rendered preview (Ctrl/Cmd+P)">
+                Preview
+              </button>
+              <button id="always-on-top" type="button" aria-pressed="false" title="Keep this window above all others">
+                Always on top
+              </button>
+              <button id="export-note" class="primary-btn" type="button" title="Export this note as a .md file">
+                Export .md
+              </button>
+              <button id="reveal-note" type="button" title="Show the file in your file manager">
+                Reveal
+              </button>
+              <button id="delete-note" class="danger-btn" type="button" title="Delete this note">
+                Delete
+              </button>
+            </div>
+          </div>
+
+          <div id="conflict-banner" hidden>
+            <span>This note changed on disk while you were editing.</span>
+            <button id="conflict-reload" type="button">Load disk version</button>
+            <button id="conflict-keep" type="button">Keep mine</button>
+          </div>
+
+          <div id="editor-area">
+            <div id="editor"></div>
+            <article id="preview" hidden></article>
+          </div>
+
+          <div id="statusbar">
+            <span id="word-count">0 words</span>
+            <span class="spacer"></span>
+            <span>Ctrl/Cmd+P preview · Ctrl/Cmd+S save · Ctrl/Cmd+N new note</span>
+          </div>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

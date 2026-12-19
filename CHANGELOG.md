@@ -11,3 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Repository foundation: protected-`main` GitHub Flow workflow,
   CI (frontend tests, Rust tests on Windows/macOS, fmt/clippy gates),
   tag-triggered release pipeline, starter AI agent template.
+- Tauri v2 desktop app (Windows + macOS) that lives in the tray/menu bar:
+  launches at login, closing the window hides it to the tray, and global
+  shortcuts (`Ctrl+Alt+N`/`M`, `Cmd+Opt+N`/`M`) summon it from anywhere.
+- Notes as plain Markdown files in `~/Documents/NoteSticker/` (one `.md`
+  per note, no frontmatter), with a single-window UI: search, pinned
+  notes, raw-Markdown CodeMirror editor, debounced atomic autosave,
+  rendered-preview toggle, per-note Export-as-`.md`, reveal-in-file-manager,
+  pin/always-on-top window controls, and external-edit reload/conflict
+  handling via a filesystem watcher.

@@ -1,0 +1,380 @@
+//! Vault storage service: one pure `.md` file per note.
+//!
+//! Invariants:
+//! - File content is exactly what the user typed (no frontmatter).
+//! - Writes are atomic (temp file in same dir + fsync + rename).
+//! - Filenames are strictly validated (single component, `.md`, no traversal).
+//! - Pinned/last-opened metadata lives in the app-data sidecar `metadata.json`,
+//!   never inside the `.md` files.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NoteMeta {
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Metadata {
+    #[serde(default)]
+    pub last_opened: Option<String>,
+    #[serde(default)]
+    pub notes: BTreeMap<String, NoteMeta>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub filename: String,
+    pub title: String,
+    pub snippet: String,
+    /// Unix seconds.
+    pub modified: Option<u64>,
+    pub pinned: bool,
+}
+
+pub fn load_metadata(path: &Path) -> Metadata {
+    match fs::read_to_string(path) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+        Err(_) => Metadata::default(),
+    }
+}
+
+pub fn save_metadata(path: &Path, metadata: &Metadata) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create metadata dir: {e}"))?;
+    }
+    let raw =
+        serde_json::to_string_pretty(metadata).map_err(|e| format!("serialize metadata: {e}"))?;
+    write_atomic(path, &raw)
+}
+
+/// Validate a user-supplied note filename and return it unchanged if safe.
+pub fn validate_filename(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("file name is empty".into());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return Err("file name must not contain path separators".into());
+    }
+    let path = Path::new(name);
+    if path.components().count() != 1
+        || path.file_name().map(|n| n.to_string_lossy().into_owned()) != Some(name.to_string())
+    {
+        return Err("file name must be a single path component".into());
+    }
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if stem.is_empty() || stem == "." || stem == ".." || stem.trim().is_empty() {
+        return Err("file name stem is invalid".into());
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("md") => Ok(name.to_string()),
+        _ => Err("only .md files are supported".into()),
+    }
+}
+
+fn note_path(vault: &Path, filename: &str) -> Result<PathBuf, String> {
+    let safe = validate_filename(filename)?;
+    Ok(vault.join(safe))
+}
+
+/// Atomic write: temp file in the same directory, fsync, then rename over.
+pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| "path has no parent directory".to_string())?;
+    fs::create_dir_all(dir).map_err(|e| format!("create directory {}: {e}", dir.display()))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let tmp_name = format!(
+        ".{}.tmp-{}-{stamp}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "note".into()),
+        std::process::id()
+    );
+    let tmp_path = dir.join(tmp_name);
+    {
+        let mut file = fs::File::create(&tmp_path).map_err(|e| format!("create temp file: {e}"))?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| format!("write temp file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("sync temp file: {e}"))?;
+    }
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("rename temp file into place: {e}")
+    })
+}
+
+pub fn derive_title(content: &str, filename: &str) -> String {
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let heading = line.trim_start_matches('#').trim();
+        let title: String = heading.chars().take(80).collect();
+        return if heading.len() > 80 {
+            format!("{title}…")
+        } else if title.is_empty() {
+            "Untitled".to_string()
+        } else {
+            title
+        };
+    }
+    Path::new(filename)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Untitled".to_string())
+}
+
+pub fn derive_snippet(content: &str) -> String {
+    let mut lines = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let joined = lines.by_ref().take(2).collect::<Vec<_>>().join(" ");
+    let snippet: String = joined.chars().take(120).collect();
+    if joined.len() > 120 {
+        format!("{snippet}…")
+    } else {
+        snippet
+    }
+}
+
+pub fn list_notes(vault: &Path, metadata: &Metadata) -> Result<Vec<NoteSummary>, String> {
+    fs::create_dir_all(vault).map_err(|e| format!("create vault {}: {e}", vault.display()))?;
+    let mut summaries = Vec::new();
+    let entries =
+        fs::read_dir(vault).map_err(|e| format!("read vault {}: {e}", vault.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_md = path
+            .extension()
+            .map(|e| e.to_string_lossy().eq_ignore_ascii_case("md"))
+            .unwrap_or(false);
+        if !is_md {
+            continue;
+        }
+        let filename = match path.file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => continue,
+        };
+        // Skip our own in-flight atomic-write temp files.
+        if filename.starts_with('.') {
+            continue;
+        }
+        let content = fs::read(&path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+        summaries.push(NoteSummary {
+            title: derive_title(&content, &filename),
+            snippet: derive_snippet(&content),
+            pinned: metadata
+                .notes
+                .get(&filename)
+                .map(|m| m.pinned)
+                .unwrap_or(false),
+            filename,
+            modified,
+        });
+    }
+    Ok(summaries)
+}
+
+pub fn read_note(vault: &Path, filename: &str) -> Result<String, String> {
+    let path = note_path(vault, filename)?;
+    let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn write_note(vault: &Path, filename: &str, content: &str) -> Result<(), String> {
+    let path = note_path(vault, filename)?;
+    write_atomic(&path, content)
+}
+
+/// Create a new note with a timestamp filename. Returns the filename.
+pub fn create_note(vault: &Path) -> Result<String, String> {
+    fs::create_dir_all(vault).map_err(|e| format!("create vault: {e}"))?;
+    let base = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
+    let mut filename = format!("{base}.md");
+    let mut n = 2;
+    while vault.join(&filename).exists() {
+        filename = format!("{base}-{n}.md");
+        n += 1;
+    }
+    write_atomic(&vault.join(&filename), "# Untitled\n\n")?;
+    Ok(filename)
+}
+
+pub fn delete_note(vault: &Path, filename: &str) -> Result<(), String> {
+    let path = note_path(vault, filename)?;
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("delete {}: {e}", path.display())),
+    }
+}
+
+pub fn rename_note(vault: &Path, old: &str, new: &str) -> Result<String, String> {
+    let old_safe = validate_filename(old)?;
+    let new_safe = validate_filename(new)?;
+    if old_safe == new_safe {
+        return Ok(new_safe);
+    }
+    let old_path = vault.join(&old_safe);
+    let new_path = vault.join(&new_safe);
+    if !old_path.exists() {
+        return Err(format!("note not found: {old_safe}"));
+    }
+    if new_path.exists() {
+        return Err(format!("a note named {new_safe} already exists"));
+    }
+    fs::rename(&old_path, &new_path).map_err(|e| format!("rename note: {e}"))?;
+    Ok(new_safe)
+}
+
+/// Copy a note's content to a user-chosen destination (Export).
+pub fn export_note(vault: &Path, filename: &str, dest: &Path) -> Result<(), String> {
+    let content = read_note(vault, filename)?;
+    fs::write(dest, content).map_err(|e| format!("write export {}: {e}", dest.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_vault() -> tempfile::TempDir {
+        tempfile::tempdir().expect("tempdir")
+    }
+
+    #[test]
+    fn validate_rejects_traversal_and_non_md() {
+        assert!(validate_filename("../evil.md").is_err());
+        assert!(validate_filename("a/b.md").is_err());
+        assert!(validate_filename("a\\b.md").is_err());
+        assert!(validate_filename("note.txt").is_err());
+        assert!(validate_filename("").is_err());
+        assert!(validate_filename(".md").is_err());
+        assert_eq!(validate_filename("ok note.md").unwrap(), "ok note.md");
+        assert_eq!(validate_filename("UPPER.MD").unwrap(), "UPPER.MD");
+    }
+
+    #[test]
+    fn create_list_read_roundtrip() {
+        let dir = temp_vault();
+        let name = create_note(dir.path()).unwrap();
+        write_note(dir.path(), &name, "# Shopping\n\nmilk\n").unwrap();
+        assert_eq!(
+            read_note(dir.path(), &name).unwrap(),
+            "# Shopping\n\nmilk\n"
+        );
+
+        let notes = list_notes(dir.path(), &Metadata::default()).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Shopping");
+        assert_eq!(notes[0].snippet, "milk");
+    }
+
+    #[test]
+    fn title_falls_back_to_first_line_then_filename() {
+        assert_eq!(derive_title("plain title\nbody", "x.md"), "plain title");
+        assert_eq!(
+            derive_title("", "2026-01-01-120000.md"),
+            "2026-01-01-120000"
+        );
+        assert_eq!(
+            derive_title("\n\n## Deep heading\n", "x.md"),
+            "Deep heading"
+        );
+    }
+
+    #[test]
+    fn rename_and_delete() {
+        let dir = temp_vault();
+        let name = create_note(dir.path()).unwrap();
+        let renamed = rename_note(dir.path(), &name, "My note.md").unwrap();
+        assert_eq!(renamed, "My note.md");
+        assert!(dir.path().join("My note.md").exists());
+        // Renaming onto an existing file is refused.
+        let other = create_note(dir.path()).unwrap();
+        assert!(rename_note(dir.path(), &other, "My note.md").is_err());
+        delete_note(dir.path(), "My note.md").unwrap();
+        assert!(!dir.path().join("My note.md").exists());
+    }
+
+    #[test]
+    fn atomic_write_leaves_no_temp_files() {
+        let dir = temp_vault();
+        let name = create_note(dir.path()).unwrap();
+        for i in 0..5 {
+            write_note(dir.path(), &name, &format!("version {i}")).unwrap();
+        }
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![name.clone()]);
+        assert_eq!(read_note(dir.path(), &name).unwrap(), "version 4");
+    }
+
+    #[test]
+    fn export_copies_exact_content() {
+        let dir = temp_vault();
+        let name = create_note(dir.path()).unwrap();
+        write_note(dir.path(), &name, "# Exact\ncontent kept").unwrap();
+        let dest_dir = temp_vault();
+        let dest = dest_dir.path().join("exported.md");
+        export_note(dir.path(), &name, &dest).unwrap();
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "# Exact\ncontent kept");
+    }
+
+    #[test]
+    fn metadata_roundtrip_and_corrupt_fallback() {
+        let dir = temp_vault();
+        let path = dir.path().join("metadata.json");
+        let mut meta = Metadata {
+            last_opened: Some("a.md".into()),
+            ..Default::default()
+        };
+        meta.notes.insert(
+            "a.md".into(),
+            NoteMeta {
+                pinned: true,
+                color: None,
+            },
+        );
+        save_metadata(&path, &meta).unwrap();
+        let loaded = load_metadata(&path);
+        assert_eq!(loaded.last_opened.as_deref(), Some("a.md"));
+        assert!(loaded.notes["a.md"].pinned);
+
+        fs::write(&path, "{not json").unwrap();
+        assert_eq!(load_metadata(&path).last_opened, None);
+    }
+}
