@@ -13,20 +13,39 @@ format, no frontmatter.
 ## Features
 
 - **Background resident**: tray/menu-bar icon, launches at login
-  (toggleable), closing the window hides it to the tray instead of quitting
+  (toggleable in Settings), closing the window hides it to the tray instead
+  of quitting
 - **Global shortcuts**: show/hide window and create a note from anywhere —
   `Ctrl+Alt+N` / `Ctrl+Alt+M` (Windows), `Cmd+Opt+N` / `Cmd+Opt+M` (macOS)
-- **Raw Markdown editing** with a live rendered-preview toggle
-- **Autosave** (debounced, atomic writes) with a Saving/Saved indicator
-- **One-click Export** of any note as a `.md` file via a native Save-As dialog
+- **Raw Markdown editor** (CodeMirror with Markdown highlighting and
+  Tab-to-indent) with three layouts: edit, full rendered preview
+  (`Ctrl/Cmd+P`), and a side-by-side split preview that re-renders live
+  while you type
+- **Autosave** (debounced, atomic writes) with a Saving/Saved indicator and
+  a word count
+- **Import & Export**: import an existing `.md` file into the vault from the
+  welcome screen — the file is copied (the source is never moved, modified,
+  or deleted), named from the sanitized source filename with `-2`/`-3`
+  suffixes if needed, and never overwrites an existing note — and one-click
+  **Export** of any note as a `.md` file via a native Save-As dialog
 - **External-edit aware**: edits a note in Obsidian/VS Code while it's open
   and NoteSticker reloads it (or asks, if you have unsaved typing)
+- **Resizable sidebar**: drag the divider between the note list and the
+  editor (180–520px, persisted across launches; also keyboard accessible
+  with arrow/Home/End keys)
+- **Accent themes**: six accent colours (Yellow by default, Blue, Green,
+  Purple, Rose, Teal) selectable from the Settings gear panel and persisted,
+  on top of the system light/dark appearance
+- **Welcome screen**: shown when no note is open (fresh vault/first launch
+  or no selection), offering create-first-note and import options
 - Pin window always-on-top, pin favourite notes, instant search filter
 - Works with iCloud Drive / OneDrive / any Git repo pointed at the vault folder
 
 ## Development
 
-Prerequisites: [Node 22](https://nodejs.org), [Rust (stable)](https://rustup.rs),
+Prerequisites: [Node 22.12+](https://nodejs.org) — the recommended route on
+Windows (nvm-windows) and macOS is to install it with nvm:
+`nvm install 22` then `nvm use 22` — [Rust (stable)](https://rustup.rs),
 plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 for your OS (WebView2 on Windows is preinstalled on Windows 11).
 
