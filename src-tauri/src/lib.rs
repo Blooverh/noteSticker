@@ -186,6 +186,11 @@ fn import_note(state: tauri::State<'_, AppState>, source_path: String) -> Result
 }
 
 #[tauri::command]
+fn read_pdf(path: String) -> Result<Vec<u8>, String> {
+    vault::read_pdf_file(Path::new(&path))
+}
+
+#[tauri::command]
 fn delete_note(state: tauri::State<'_, AppState>, filename: String) -> Result<(), String> {
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
     vault::delete_note(&inner.vault_path, &filename)?;
@@ -383,6 +388,7 @@ pub fn run() {
             write_note,
             create_note,
             import_note,
+            read_pdf,
             delete_note,
             rename_note,
             export_note,

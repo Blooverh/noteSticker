@@ -310,6 +310,43 @@ pub fn import_note(vault: &Path, source_path: &Path) -> Result<String, String> {
     Ok(filename)
 }
 
+/// Maximum size of a PDF that can be opened in the session-only viewer.
+pub const MAX_PDF_SIZE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// Read a `.pdf` file from anywhere on disk and return its bytes verbatim
+/// for session-only rendering (e.g. pdf.js beside the editor). The source
+/// file is only read, never modified, moved, copied into the vault, or
+/// deleted, and no per-note link is persisted.
+pub fn read_pdf_file(source_path: &Path) -> Result<Vec<u8>, String> {
+    read_pdf_file_with_limit(source_path, MAX_PDF_SIZE_BYTES)
+}
+
+/// Implementation of [`read_pdf_file`] with an explicit size limit, so the
+/// cap logic can be unit-tested with a small limit instead of a 100 MiB
+/// fixture.
+fn read_pdf_file_with_limit(source_path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    match source_path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("pdf") => {}
+        _ => return Err("only .pdf files can be opened".into()),
+    }
+    let metadata = fs::metadata(source_path)
+        .map_err(|e| format!("read pdf {}: {e}", source_path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "pdf source {} is not a file",
+            source_path.display()
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(format!(
+            "pdf {} exceeds the size limit of {max_bytes} bytes ({} bytes)",
+            source_path.display(),
+            metadata.len()
+        ));
+    }
+    fs::read(source_path).map_err(|e| format!("read {}: {e}", source_path.display()))
+}
+
 pub fn delete_note(vault: &Path, filename: &str) -> Result<(), String> {
     let path = note_path(vault, filename)?;
     match fs::remove_file(&path) {
@@ -548,6 +585,73 @@ mod tests {
             assert_eq!(read_note(vault.path(), &filename).unwrap(), "unsafe stem");
             assert_eq!(fs::read_to_string(&source).unwrap(), "unsafe stem");
         }
+    }
+
+    #[test]
+    fn read_pdf_returns_exact_binary_bytes_and_leaves_source_unchanged() {
+        let external = temp_vault();
+        let source = external.path().join("doc.pdf");
+        // Non-UTF8 binary content, including NUL and invalid sequences.
+        let bytes: Vec<u8> = vec![
+            0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x00, 0xff, 0xfe, 0x80, 0x81,
+        ];
+        fs::write(&source, &bytes).unwrap();
+
+        assert_eq!(read_pdf_file(&source).unwrap(), bytes);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+
+    #[test]
+    fn read_pdf_accepts_uppercase_extension() {
+        let external = temp_vault();
+        let source = external.path().join("DOC.PDF");
+        fs::write(&source, b"%PDF-upper").unwrap();
+
+        assert_eq!(read_pdf_file(&source).unwrap(), b"%PDF-upper");
+    }
+
+    #[test]
+    fn read_pdf_rejects_non_pdf_extension() {
+        let external = temp_vault();
+        let source = external.path().join("notes.txt");
+        fs::write(&source, "not a pdf").unwrap();
+
+        let err = read_pdf_file(&source).unwrap_err();
+        assert_eq!(err, "only .pdf files can be opened");
+    }
+
+    #[test]
+    fn read_pdf_rejects_missing_file() {
+        let external = temp_vault();
+        let source = external.path().join("missing.pdf");
+
+        assert!(read_pdf_file(&source).is_err());
+    }
+
+    #[test]
+    fn read_pdf_rejects_directory_named_pdf() {
+        let external = temp_vault();
+        let source = external.path().join("folder.pdf");
+        fs::create_dir(&source).unwrap();
+
+        assert!(read_pdf_file(&source).is_err());
+    }
+
+    #[test]
+    fn read_pdf_size_limit_rejects_oversized_without_huge_fixture() {
+        // Exercise the cap logic through the seam with a tiny limit rather
+        // than creating a 100 MiB fixture.
+        assert_eq!(MAX_PDF_SIZE_BYTES, 100 * 1024 * 1024);
+        let external = temp_vault();
+        let source = external.path().join("big.pdf");
+        fs::write(&source, &[0u8; 8]).unwrap();
+
+        // Exactly at the limit is accepted; over the limit is rejected
+        // before reading, with the limit mentioned in the error.
+        assert_eq!(read_pdf_file_with_limit(&source, 8).unwrap(), vec![0u8; 8]);
+        let err = read_pdf_file_with_limit(&source, 4).unwrap_err();
+        assert!(err.contains("limit"), "unexpected error: {err}");
+        assert!(err.contains('4'), "unexpected error: {err}");
     }
 
     #[test]
