@@ -1,4 +1,10 @@
 ## What changed
+<!--
+- What changed and why?
+- Key files / areas touched?
+- How was it verified? (tests run, smoke checks)
+- Follow-ups or risks, if any?
+-->
 
 
 

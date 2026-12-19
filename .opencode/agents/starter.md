@@ -61,6 +61,9 @@ reset the permission block to only the paths that service owns.
 - `main` is protected: never push to it directly. PR → CI green → squash-merge.
 - Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`); changelog entry
   under `Unreleased` for anything user-visible.
+- Every commit needs a body describing what was done and why (no
+  subject-only commits); every PR description must substantively describe
+  the change, tests run, and follow-ups (per the PR template).
 
 ---
 
