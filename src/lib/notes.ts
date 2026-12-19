@@ -7,10 +7,22 @@ export interface NoteSummary {
   pinned: boolean;
 }
 
+export const ACCENT_THEMES = ["yellow", "blue", "green", "purple", "rose", "teal"] as const;
+
+export type AccentTheme = (typeof ACCENT_THEMES)[number];
+
+/** Map any incoming value onto a known accent theme; unknown/missing → "yellow". */
+export function normalizeAccentTheme(value: unknown): AccentTheme {
+  return typeof value === "string" && (ACCENT_THEMES as readonly string[]).includes(value)
+    ? (value as AccentTheme)
+    : "yellow";
+}
+
 export interface ResolvedSettings {
   vaultPath: string;
   autostart: boolean;
   sidebarWidth: number | null;
+  accentTheme: string;
 }
 
 /** Display title: first heading, else first non-empty line, else filename stem. */

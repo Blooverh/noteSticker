@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ACCENT_THEMES,
   debounce,
   deriveTitle,
   filterNotes,
+  normalizeAccentTheme,
   sortNotes,
   toSafeFilename,
   wordCount,
@@ -16,6 +18,29 @@ const note = (over: Partial<NoteSummary> = {}): NoteSummary => ({
   modified: 100,
   pinned: false,
   ...over,
+});
+
+describe("normalizeAccentTheme", () => {
+  it("contains exactly the six supported themes", () => {
+    expect([...ACCENT_THEMES]).toEqual(["yellow", "blue", "green", "purple", "rose", "teal"]);
+  });
+
+  it("returns each allowlisted theme unchanged", () => {
+    for (const theme of ACCENT_THEMES) {
+      expect(normalizeAccentTheme(theme)).toBe(theme);
+    }
+  });
+
+  it("falls back to yellow for unknown or missing values", () => {
+    expect(normalizeAccentTheme("orange")).toBe("yellow");
+    expect(normalizeAccentTheme("")).toBe("yellow");
+    expect(normalizeAccentTheme("Yellow")).toBe("yellow");
+    expect(normalizeAccentTheme(undefined)).toBe("yellow");
+    expect(normalizeAccentTheme(null)).toBe("yellow");
+    expect(normalizeAccentTheme(42)).toBe("yellow");
+    expect(normalizeAccentTheme({})).toBe("yellow");
+    expect(normalizeAccentTheme(["blue"])).toBe("yellow");
+  });
 });
 
 describe("deriveTitle", () => {

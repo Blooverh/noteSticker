@@ -230,6 +230,86 @@ pub fn create_note(vault: &Path) -> Result<String, String> {
     Ok(filename)
 }
 
+/// Sanitize an imported file's stem the way the frontend `toSafeFilename`
+/// does: illegal filename characters and control characters become `-`,
+/// whitespace runs collapse to a single space, trailing dots are trimmed,
+/// and the stem is truncated to 100 characters.
+fn sanitize_import_stem(stem: &str) -> Result<String, String> {
+    let replaced: String = stem
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Trim trailing dots and whitespace in any combination (e.g. "name. .").
+    let mut trimmed = collapsed.as_str();
+    while let Some(c) = trimmed.chars().last() {
+        if c == '.' || c.is_whitespace() {
+            trimmed = &trimmed[..trimmed.len() - c.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("imported file name has no usable stem".into());
+    }
+    let mut truncated: String = trimmed.chars().take(100).collect();
+    while let Some(c) = truncated.chars().last() {
+        if c == '.' || c.is_whitespace() {
+            truncated.pop();
+        } else {
+            break;
+        }
+    }
+    if truncated.is_empty() || truncated == "." || truncated == ".." {
+        return Err("imported file name has no usable stem".into());
+    }
+    Ok(truncated)
+}
+
+/// Import an existing `.md` file from anywhere on disk by copying it into
+/// the vault as a new note. The source file is only read, never modified,
+/// moved, or deleted. The destination name is derived from the source stem
+/// (sanitized, extension normalized to lowercase `.md`) and deduped like
+/// [`create_note`] so an existing vault note is never overwritten.
+/// Returns the vault filename created.
+pub fn import_note(vault: &Path, source_path: &Path) -> Result<String, String> {
+    let metadata = fs::metadata(source_path)
+        .map_err(|e| format!("import source {}: {e}", source_path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "import source {} is not a file",
+            source_path.display()
+        ));
+    }
+    match source_path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("md") => {}
+        _ => return Err("only .md files can be imported".into()),
+    }
+    let bytes = fs::read(source_path)
+        .map_err(|e| format!("read import source {}: {e}", source_path.display()))?;
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    let raw_stem = source_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = sanitize_import_stem(&raw_stem)?;
+    fs::create_dir_all(vault).map_err(|e| format!("create vault: {e}"))?;
+    let mut filename = validate_filename(&format!("{stem}.md"))?;
+    let mut n = 2;
+    while vault.join(&filename).exists() {
+        filename = validate_filename(&format!("{stem}-{n}.md"))?;
+        n += 1;
+    }
+    write_note(vault, &filename, &content)?;
+    Ok(filename)
+}
+
 pub fn delete_note(vault: &Path, filename: &str) -> Result<(), String> {
     let path = note_path(vault, filename)?;
     match fs::remove_file(&path) {
@@ -352,6 +432,122 @@ mod tests {
         let dest = dest_dir.path().join("exported.md");
         export_note(dir.path(), &name, &dest).unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "# Exact\ncontent kept");
+    }
+
+    #[test]
+    fn import_copies_content_and_leaves_source_unchanged() {
+        let vault_dir = temp_vault();
+        // Vault directory does not exist yet: import creates it.
+        let vault = vault_dir.path().join("new-vault");
+        let external = temp_vault();
+        let source = external.path().join("My Note.md");
+        fs::write(&source, "# Imported\n\nbody").unwrap();
+        let before = fs::read(&source).unwrap();
+
+        let filename = import_note(&vault, &source).unwrap();
+        assert_eq!(filename, "My Note.md");
+        assert_eq!(validate_filename(&filename).unwrap(), filename);
+        assert_eq!(read_note(&vault, &filename).unwrap(), "# Imported\n\nbody");
+        assert_eq!(fs::read(&source).unwrap(), before);
+        assert_eq!(fs::read_to_string(&source).unwrap(), "# Imported\n\nbody");
+    }
+
+    #[test]
+    fn import_accepts_uppercase_extension_and_normalizes_md() {
+        let vault_dir = temp_vault();
+        let external = temp_vault();
+        let source = external.path().join("UPPER.MD");
+        fs::write(&source, "upper content").unwrap();
+
+        let filename = import_note(vault_dir.path(), &source).unwrap();
+        assert_eq!(filename, "UPPER.md");
+        assert_eq!(
+            read_note(vault_dir.path(), &filename).unwrap(),
+            "upper content"
+        );
+        assert_eq!(fs::read_to_string(&source).unwrap(), "upper content");
+    }
+
+    #[test]
+    fn import_never_overwrites_and_dedupes() {
+        let vault = temp_vault();
+        write_note(vault.path(), "note.md", "original").unwrap();
+        let external = temp_vault();
+        let source = external.path().join("note.md");
+        fs::write(&source, "imported").unwrap();
+        let before = fs::read(&source).unwrap();
+
+        let first = import_note(vault.path(), &source).unwrap();
+        assert_eq!(first, "note-2.md");
+        assert_eq!(read_note(vault.path(), "note.md").unwrap(), "original");
+        assert_eq!(read_note(vault.path(), &first).unwrap(), "imported");
+
+        // Importing the same source again dedupes instead of overwriting.
+        let second = import_note(vault.path(), &source).unwrap();
+        assert_eq!(second, "note-3.md");
+        assert_eq!(read_note(vault.path(), "note.md").unwrap(), "original");
+        assert_eq!(read_note(vault.path(), &first).unwrap(), "imported");
+        assert_eq!(read_note(vault.path(), &second).unwrap(), "imported");
+        assert_eq!(fs::read(&source).unwrap(), before);
+    }
+
+    #[test]
+    fn import_rejects_non_md_missing_and_directory_sources() {
+        let vault = temp_vault();
+        let external = temp_vault();
+
+        let txt = external.path().join("notes.txt");
+        fs::write(&txt, "not markdown").unwrap();
+        assert!(import_note(vault.path(), &txt).is_err());
+
+        let missing = external.path().join("missing.md");
+        assert!(import_note(vault.path(), &missing).is_err());
+
+        let dir_source = external.path().join("folder.md");
+        fs::create_dir(&dir_source).unwrap();
+        assert!(import_note(vault.path(), &dir_source).is_err());
+
+        assert!(list_notes(vault.path(), &Metadata::default())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn import_sanitizes_unsafe_stem_characters() {
+        assert_eq!(
+            sanitize_import_stem("a:b?c*d\"e<f>g|h/i\\j").unwrap(),
+            "a-b-c-d-e-f-g-h-i-j"
+        );
+        // Control characters become `-` (per the import sanitize rules).
+        assert_eq!(sanitize_import_stem("a\u{0001}b\tc").unwrap(), "a-b-c");
+        assert_eq!(
+            sanitize_import_stem("  spaced   name...  ").unwrap(),
+            "spaced name"
+        );
+        assert!(sanitize_import_stem("...").is_err());
+        assert!(sanitize_import_stem("   ").is_err());
+        assert_eq!(
+            sanitize_import_stem(&"x".repeat(150))
+                .unwrap()
+                .chars()
+                .count(),
+            100
+        );
+
+        // Some platforms (Windows) forbid creating a source file whose stem
+        // contains e.g. `:`/`?` at all; the helper assertions above cover
+        // sanitization there. Where the OS allows the file, importing it
+        // must land under a `validate_filename`-legal name.
+        let vault = temp_vault();
+        let external = temp_vault();
+        let source = external.path().join("a:b?c.md");
+        if fs::write(&source, "unsafe stem").is_ok() {
+            let filename = import_note(vault.path(), &source).unwrap();
+            assert_eq!(validate_filename(&filename).unwrap(), filename);
+            assert!(!filename.chars().any(|c| ":?*\"<>|/\\".contains(c)));
+            assert_eq!(read_note(vault.path(), &filename).unwrap(), "unsafe stem");
+            assert_eq!(fs::read_to_string(&source).unwrap(), "unsafe stem");
+        }
     }
 
     #[test]
