@@ -12,6 +12,8 @@ pub struct Settings {
     pub vault_path: Option<String>,
     #[serde(default = "default_true")]
     pub autostart: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
 }
 
 fn default_true() -> bool {
@@ -23,6 +25,7 @@ impl Default for Settings {
         Self {
             vault_path: None,
             autostart: true,
+            sidebar_width: None,
         }
     }
 }
@@ -32,6 +35,7 @@ impl Default for Settings {
 pub struct ResolvedSettings {
     pub vault_path: String,
     pub autostart: bool,
+    pub sidebar_width: Option<u32>,
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -99,11 +103,13 @@ mod tests {
         let settings = Settings {
             vault_path: Some("C:\\vaults\\mine".into()),
             autostart: false,
+            sidebar_width: Some(320),
         };
         save_settings(&path, &settings).unwrap();
         let loaded = load_settings(&path);
         assert_eq!(loaded.vault_path.as_deref(), Some("C:\\vaults\\mine"));
         assert!(!loaded.autostart);
+        assert_eq!(loaded.sidebar_width, Some(320));
 
         fs::write(&path, "not json").unwrap();
         let fallback = load_settings(&path);
@@ -125,6 +131,7 @@ mod tests {
         let settings = Settings {
             vault_path: Some(custom.to_string_lossy().into_owned()),
             autostart: true,
+            sidebar_width: None,
         };
         let resolved = resolve_vault(&settings);
         assert_eq!(resolved, custom);

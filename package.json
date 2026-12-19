@@ -17,11 +17,11 @@
     "@tauri-apps/plugin-dialog": "^2",
     "codemirror": "^6.0.2",
     "dompurify": "^3.2.6",
-    "marked": "^15.0.12"
+    "marked": "^18.4.2"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "typescript": "~5.8.3",
+    "typescript": "~7.0.2",
     "vite": "^6.3.5",
     "vitest": "^5.1.2"
   }
