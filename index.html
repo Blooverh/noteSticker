@@ -441,7 +441,8 @@
         <section id="empty-state" hidden>
           <h2 id="empty-state-title">No notes yet</h2>
           <p id="empty-state-message">
-            Create your first note, or import an existing Markdown file into this vault.
+            Create your first note, import an existing Markdown file into this
+            vault, or open a PDF from your computer to view it for this session.
           </p>
           <div class="empty-options">
             <button id="empty-create" class="empty-option" type="button">
@@ -487,6 +488,29 @@
               </svg>
               <span class="empty-option-label">Import a file</span>
               <span class="empty-option-desc">Open an existing .md from your computer</span>
+            </button>
+            <button id="empty-pdf" class="empty-option" type="button">
+              <svg
+                class="empty-option-icon"
+                xmlns="http://www.w3.org/2000/svg"
+                width="30"
+                height="30"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+                <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+                <path d="M8 13h8" />
+                <path d="M8 17h5" />
+              </svg>
+              <span class="empty-option-label">Open PDF</span>
+              <span class="empty-option-desc">View a PDF from your computer for this session</span>
             </button>
           </div>
           <p id="empty-state-error" role="alert" hidden></p>

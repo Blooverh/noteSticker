@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
 - Session-only PDF viewer: open any .pdf from disk via a new toolbar button and read it in a resizable pane beside the editor (fit-to-width with 50%–250% zoom, scrolling pages, powered by pdf.js). PDFs are never copied into the vault, linked to a note, or remembered across restarts, and are capped at 100 MiB.
+- Open PDF from the empty state: the welcome panel shown when no note is open now has an "Open PDF" option that opens a PDF from disk full-width for the session (PDF-only mode); opening or creating a note moves the same PDF beside the editor.
 
 ## [1.0.3] - 2026-12-20
 

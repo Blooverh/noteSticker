@@ -44,7 +44,7 @@ import {
   toPdfBytes,
 } from "./lib/pdf";
 // Top-level import is only the worker *URL* (a string); the pdf.js
-// library itself is lazy-loaded via dynamic import in openPdf().
+// library itself is lazy-loaded via dynamic import in loadPdfDocument().
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "./style.css";
 
@@ -78,6 +78,7 @@ const emptyStateMessageEl = el<HTMLElement>("empty-state-message");
 const emptyStateErrorEl = el<HTMLElement>("empty-state-error");
 const emptyCreateBtn = el<HTMLButtonElement>("empty-create");
 const emptyImportBtn = el<HTMLButtonElement>("empty-import");
+const emptyPdfBtn = el<HTMLButtonElement>("empty-pdf");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
 const pdfToggleBtn = el<HTMLButtonElement>("pdf-toggle");
 const pdfResizerEl = el<HTMLElement>("pdf-resizer");
@@ -123,6 +124,10 @@ let pdfZoomFactor: number = PDF_ZOOM_DEFAULT_FACTOR;
 // Session-only pane width (% of editor area); no backend persistence.
 let pdfPanePercent: number = PDF_PANE_DEFAULT_PERCENT;
 let pdfJsPromise: Promise<PdfJsModule> | null = null;
+// Last PDF-only state applied by syncNotePaneVisibility(), so the helper
+// can detect full-width <-> split transitions (which change the pane
+// width pages are rendered at) and schedule a re-render exactly once.
+let pdfOnlyVisible = false;
 
 let alwaysOnTop = false;
 let conflictDiskContent: string | null = null;
@@ -210,6 +215,19 @@ function setPdfStatus(text: string, isError = false): void {
   pdfStatusEl.classList.toggle("pdf-status-error", isError && text !== "");
 }
 
+function pdfErrorDetail(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "string" && err) return err;
+  return "";
+}
+
+function couldNotOpenPdfMessage(err: unknown): string {
+  const detail = pdfErrorDetail(err);
+  return detail
+    ? `Could not open PDF: ${detail}`
+    : "Could not open PDF. The file may be corrupt or not a valid PDF.";
+}
+
 function updatePdfZoomUi(): void {
   pdfZoomFactor = clampPdfZoom(pdfZoomFactor);
   pdfZoomLevelEl.textContent = `${Math.round(pdfZoomFactor * 100)}%`;
@@ -247,7 +265,9 @@ function disposePdfDocument(): void {
 // Hides the PDF pane and disposes its document. Deliberately does NOT
 // call setPreviewLayout: while the PDF is open the preview layout is
 // already "edit", and preview/split toggles close the PDF *before*
-// entering their own mode. Keeps closePdf() recursion-free.
+// entering their own mode. Keeps closePdf() recursion-free. Closing
+// while PDF-only (no note open) returns to the empty state via
+// syncNotePaneVisibility().
 function closePdf(): void {
   disposePdfDocument();
   pdfOpen = false;
@@ -261,6 +281,7 @@ function closePdf(): void {
   editorAreaEl.classList.remove("with-pdf");
   pdfToggleBtn.setAttribute("aria-pressed", "false");
   updatePdfZoomUi();
+  syncNotePaneVisibility();
 }
 
 // Renders every page of the current document sequentially into
@@ -338,12 +359,7 @@ async function renderPdfPages(): Promise<void> {
   } catch (err) {
     if (seq !== pdfRenderSeq || !pdfOpen) return;
     console.error("PDF rendering failed", err);
-    const detail =
-      err instanceof Error && err.message
-        ? err.message
-        : typeof err === "string" && err
-          ? err
-          : "";
+    const detail = pdfErrorDetail(err);
     setPdfStatus(
       detail ? `Could not render PDF: ${detail}` : "Could not render PDF.",
       true,
@@ -351,90 +367,176 @@ async function renderPdfPages(): Promise<void> {
   }
 }
 
-async function openPdf(): Promise<void> {
-  // Dialog FIRST: cancelling must be a total no-op (no layout change,
-  // no pane churn), so nothing below runs until a file is picked.
-  let selected: unknown;
-  try {
-    selected = await openDialog({
-      multiple: false,
-      title: "Open PDF",
-      filters: [{ name: "PDF", extensions: ["pdf"] }],
-    });
-  } catch (err) {
-    console.error("Open PDF dialog failed", err);
-    return;
-  }
-  if (!selected || typeof selected !== "string") return; // picker cancelled
+// --- Shared PDF open pipeline (toolbar toggle + empty-state card) ---
+// pickPdfFile -> loadPdfDocument -> commitLoadedPdf -> renderPdfPages.
+// The two entry points differ only in *when layout changes*: the toolbar
+// flow shows the pane (with its in-pane loading/error status) as soon as
+// a file is picked, while the empty-state flow changes no layout until
+// the document has loaded successfully. The pdf.js work itself lives in
+// loadPdfDocument and is never duplicated.
 
-  // Committed to opening/replacing: force plain edit layout (PDF and
-  // preview/split are mutually exclusive), dispose any prior document.
-  setPreviewLayout("edit");
-  disposePdfDocument();
+async function pickPdfFile(): Promise<string | null> {
+  const selected = await openDialog({
+    multiple: false,
+    title: "Open PDF",
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+  });
+  return typeof selected === "string" && selected ? selected : null;
+}
+
+type LoadedPdf = { doc: PdfDocument; loadingTask: PdfLoadingTask };
+
+// Loads (but does not commit) a PDF document via read_pdf -> toPdfBytes
+// -> getDocument. Returns null when the load was superseded (seq bumped
+// by a close/replace) after destroying the partial loading task; throws
+// on failure after destroying it. The loading task is kept local (not
+// assigned to the pdfLoadingTask global) until commitLoadedPdf stores
+// it, so disposing a previous document can never destroy the new one;
+// a superseding disposePdfDocument bumps pdfRenderSeq, which the stale
+// checks below observe once the in-flight await settles.
+async function loadPdfDocument(
+  path: string,
+  seq: number,
+): Promise<LoadedPdf | null> {
+  let loadingTask: PdfLoadingTask | null = null;
+  try {
+    const raw = await invoke<unknown>("read_pdf", { path });
+    if (seq !== pdfRenderSeq) return null;
+    const data = toPdfBytes(raw);
+
+    const pdfjs = await loadPdfJs();
+    if (seq !== pdfRenderSeq) return null;
+
+    loadingTask = pdfjs.getDocument({ data });
+    const doc = await loadingTask.promise;
+    if (seq !== pdfRenderSeq) {
+      destroyPdfLoadingTask(loadingTask);
+      return null;
+    }
+    return { doc, loadingTask };
+  } catch (err) {
+    if (loadingTask) destroyPdfLoadingTask(loadingTask);
+    throw err;
+  }
+}
+
+// Shows the PDF pane chrome for `path` (toolbar flow: before loading;
+// commitLoadedPdf: after a successful load).
+function presentPdfPane(path: string): void {
   pdfOpen = true;
   pdfZoomFactor = PDF_ZOOM_DEFAULT_FACTOR;
-  pdfTitleEl.textContent = pdfBasename(selected);
-  pdfTitleEl.title = selected;
+  pdfTitleEl.textContent = pdfBasename(path);
+  pdfTitleEl.title = path;
   pdfPageInfoEl.textContent = "";
   pdfPaneEl.hidden = false;
   pdfResizerEl.hidden = false;
   editorAreaEl.classList.add("with-pdf");
   pdfToggleBtn.setAttribute("aria-pressed", "true");
   updatePdfZoomUi();
+}
+
+// Stores a freshly loaded document as the current one: disposes any
+// previous document, forces plain edit layout (PDF and preview/split
+// are mutually exclusive), presents the pane, and routes note-pane /
+// empty-state visibility through syncNotePaneVisibility (which enters
+// PDF-only when no note is open). Callers render explicitly right
+// after committing, so cancel the debounced re-render the visibility
+// sync may have scheduled for the width change.
+function commitLoadedPdf(loaded: LoadedPdf, path: string): void {
+  disposePdfDocument();
+  pdfLoadingTask = loaded.loadingTask;
+  pdfDoc = loaded.doc;
+  setPreviewLayout("edit");
+  presentPdfPane(path);
+  pdfPageInfoEl.textContent =
+    loaded.doc.numPages === 1 ? "1 page" : `${loaded.doc.numPages} pages`;
+  setPdfStatus("");
+  updatePdfZoomUi();
+  syncNotePaneVisibility();
+  schedulePdfRender.cancel();
+}
+
+async function openPdf(): Promise<void> {
+  // Dialog FIRST: cancelling must be a total no-op (no layout change,
+  // no pane churn), so nothing below runs until a file is picked.
+  let selected: string | null;
+  try {
+    selected = await pickPdfFile();
+  } catch (err) {
+    console.error("Open PDF dialog failed", err);
+    return;
+  }
+  if (!selected) return; // picker cancelled
+
+  // Committed to opening/replacing: force plain edit layout (PDF and
+  // preview/split are mutually exclusive), dispose any prior document,
+  // and show the pane immediately with its in-pane loading status.
+  setPreviewLayout("edit");
+  disposePdfDocument();
+  presentPdfPane(selected);
   setPdfStatus("Loading PDF…");
 
   const seq = ++pdfRenderSeq;
   try {
-    const raw = await invoke<unknown>("read_pdf", { path: selected });
-    if (seq !== pdfRenderSeq || !pdfOpen) return;
-    const data = toPdfBytes(raw);
-
-    const pdfjs = await loadPdfJs();
-    if (seq !== pdfRenderSeq || !pdfOpen) return;
-
-    const loadingTask = pdfjs.getDocument({ data });
-    pdfLoadingTask = loadingTask;
-    const doc = await loadingTask.promise;
-    if (seq !== pdfRenderSeq || !pdfOpen) {
-      if (pdfLoadingTask === loadingTask) {
-        pdfLoadingTask = null;
-        destroyPdfLoadingTask(loadingTask);
-      }
-      return;
-    }
-
-    pdfDoc = doc;
-    pdfPageInfoEl.textContent =
-      doc.numPages === 1 ? "1 page" : `${doc.numPages} pages`;
-    setPdfStatus("");
-    updatePdfZoomUi();
+    const loaded = await loadPdfDocument(selected, seq);
+    if (!loaded) return; // superseded (pane closed/replaced while loading)
+    commitLoadedPdf(loaded, selected);
     await renderPdfPages();
   } catch (err) {
     if (seq !== pdfRenderSeq || !pdfOpen) return;
     console.error("read_pdf / pdf.js failed", err);
+    // loadPdfDocument already destroyed the partial loading task.
     pdfDoc = null;
-    if (pdfLoadingTask) {
-      const task = pdfLoadingTask;
-      pdfLoadingTask = null;
-      destroyPdfLoadingTask(task);
-    }
     pdfPagesEl.textContent = "";
     pdfPageInfoEl.textContent = "";
-    const detail =
-      err instanceof Error && err.message
-        ? err.message
-        : typeof err === "string" && err
-          ? err
-          : "";
-    setPdfStatus(
-      detail
-        ? `Could not open PDF: ${detail}`
-        : "Could not open PDF. The file may be corrupt or not a valid PDF.",
-      true,
-    );
+    setPdfStatus(couldNotOpenPdfMessage(err), true);
     updatePdfZoomUi();
+    syncNotePaneVisibility();
     // Pane stays open with a working close button; the editor and the
     // note save-status are deliberately untouched.
+  }
+}
+
+// Empty-state "Open PDF" card: opens a session-only PDF with no note
+// open, entering PDF-only mode. Unlike the toolbar flow, NO layout
+// changes while loading: cancelling the dialog is a total no-op, and
+// any load failure stays on the empty state (pdfOpen stays false) with
+// the error shown in the empty-state error area. Only a successful
+// load commits the document and enters PDF-only mode.
+async function openPdfFromEmptyState(): Promise<void> {
+  setEmptyStateError(null);
+  let selected: string | null;
+  try {
+    selected = await pickPdfFile();
+  } catch (err) {
+    console.error("Open PDF dialog failed", err);
+    setEmptyStateError(couldNotOpenPdfMessage(err));
+    return;
+  }
+  if (!selected) return; // picker cancelled: stay on the empty state
+
+  emptyPdfBtn.disabled = true;
+  const seq = ++pdfRenderSeq;
+  try {
+    const loaded = await loadPdfDocument(selected, seq);
+    if (!loaded) return; // superseded while loading; layout untouched
+    commitLoadedPdf(loaded, selected);
+    await renderPdfPages();
+  } catch (err) {
+    console.error("read_pdf / pdf.js failed", err);
+    if (seq !== pdfRenderSeq) return;
+    // loadPdfDocument already destroyed the partial loading task/doc;
+    // nothing was committed, so stay on the empty state unchanged.
+    pdfOpen = false;
+    syncNotePaneVisibility();
+    // Only surface the error while actually on the empty state (a note
+    // opened mid-load puts us elsewhere; stashing the error on the
+    // hidden empty state would resurface as stale next time it shows).
+    if (currentFilename === null && !pdfOpen) {
+      setEmptyStateError(couldNotOpenPdfMessage(err));
+    }
+  } finally {
+    emptyPdfBtn.disabled = false;
   }
 }
 
@@ -560,11 +662,44 @@ async function flushSave(opts: { force?: boolean } = {}): Promise<boolean> {
   }
 }
 
-// Single writer for the empty state. Invariant: the empty state is
-// visible exactly when the note pane is hidden. Call after every
-// `notePaneEl.hidden` assignment (refreshList, openNote, deleteCurrent).
-// Also owns the dynamic copy (empty vault vs. notes-but-none-open) and
-// clears any stale import error whenever the empty state hides.
+// PDF-only mode is active iff a PDF is open and no note is: the note
+// pane then hosts only the PDF pane, full-width (see the `.pdf-only`
+// rules in style.css, which hide the toolbar/statusbar/editor/preview/
+// resizer). A pending conflict implies a note is open, hence never
+// PDF-only, so autosave/conflict handling is unaffected.
+function isPdfOnly(): boolean {
+  return pdfOpen && currentFilename === null;
+}
+
+// Single writer for note-pane / empty-state / PDF-only visibility.
+// Invariant: the note pane is shown iff a note is open or a PDF is
+// open (`currentFilename !== null || pdfOpen`); the empty state is
+// visible exactly when the note pane is hidden. Every caller that
+// changes currentFilename or pdfOpen routes through here (refreshList,
+// openNote, deleteCurrent, closePdf, commitLoadedPdf, vault-change
+// handling via refreshList/openNote, init) instead of assigning
+// `notePaneEl.hidden` directly. Entering/leaving PDF-only changes the
+// width pages render at, so a transition with a loaded document
+// schedules a (debounced, seq-guarded) re-render; commitLoadedPdf
+// cancels that schedule because it renders explicitly right after.
+function syncNotePaneVisibility(): void {
+  const pdfOnly = isPdfOnly();
+  const showNotePane = currentFilename !== null || pdfOpen;
+  notePaneEl.hidden = !showNotePane;
+  notePaneEl.classList.toggle("pdf-only", pdfOnly);
+  syncEmptyState();
+  if (pdfOnly !== pdfOnlyVisible) {
+    pdfOnlyVisible = pdfOnly;
+    if (pdfOpen && pdfDoc) schedulePdfRender();
+  }
+}
+
+// Single writer for the empty state itself. Invariant: the empty state
+// is visible exactly when the note pane is hidden (now including
+// PDF-only, where the note pane is shown hosting only the PDF). Called
+// by syncNotePaneVisibility after it sets `notePaneEl.hidden`. Also
+// owns the dynamic copy (empty vault vs. notes-but-none-open) and
+// clears any stale import/PDF error whenever the empty state hides.
 function syncEmptyState(): void {
   const showEmpty = notePaneEl.hidden;
   emptyStateEl.hidden = !showEmpty;
@@ -575,11 +710,11 @@ function syncEmptyState(): void {
   if (notes.length === 0) {
     emptyStateTitleEl.textContent = "No notes yet";
     emptyStateMessageEl.textContent =
-      "Create your first note, or import an existing Markdown file into this vault.";
+      "Create your first note, import an existing Markdown file into this vault, or open a PDF from your computer to view it for this session.";
   } else {
     emptyStateTitleEl.textContent = "No note open";
     emptyStateMessageEl.textContent =
-      "Select a note from the list, or create a new one. You can also import an existing Markdown file.";
+      "Select a note from the list, or create a new one. You can also import an existing Markdown file or open a PDF from your computer to view it for this session.";
   }
 }
 
@@ -599,20 +734,17 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
     msg.className = "list-empty";
     msg.textContent = "Could not read the vault folder.";
     noteListEl.appendChild(msg);
-    syncEmptyState();
+    syncNotePaneVisibility();
     return;
   }
 
-  const hasNotes = notes.length > 0;
-  notePaneEl.hidden = !hasNotes || currentFilename === null;
-  syncEmptyState();
+  syncNotePaneVisibility();
   renderList();
 
   if (!opts.keepSelection && currentFilename && !notes.some((n) => n.filename === currentFilename)) {
     currentFilename = null;
   }
-  if (!opts.keepSelection) notePaneEl.hidden = !hasNotes || currentFilename === null;
-  syncEmptyState();
+  if (!opts.keepSelection) syncNotePaneVisibility();
 }
 
 function renderList() {
@@ -681,8 +813,7 @@ async function openNote(filename: string): Promise<void> {
     conflictBanner.hidden = true;
     setEditorContent(content);
     filenameInput.value = filename.replace(/\.md$/i, "");
-    notePaneEl.hidden = false;
-    syncEmptyState();
+    syncNotePaneVisibility(); // exiting PDF-only (if any) schedules a PDF re-render
     updatePinButton();
     updateWordCount();
     setStatus("Saved");
@@ -750,7 +881,7 @@ async function importNote(): Promise<void> {
     setEmptyStateError(
       detail ? `Import failed: ${detail}` : "Import failed. Please choose a Markdown (.md) file and try again.",
     );
-    syncEmptyState(); // remain in the empty state
+    syncNotePaneVisibility(); // remain in the empty state
   }
 }
 
@@ -782,8 +913,9 @@ async function deleteCurrent(): Promise<void> {
   const next = notes[0];
   if (next) await openNote(next.filename);
   else {
-    notePaneEl.hidden = true;
-    syncEmptyState();
+    // No note left: back to the empty state, or into PDF-only mode
+    // (scheduling a full-width re-render) if a PDF is open.
+    syncNotePaneVisibility();
   }
 }
 
@@ -1067,13 +1199,14 @@ async function loadSettings(): Promise<void> {
 }
 
 async function init(): Promise<void> {
-  syncEmptyState(); // startup: note pane starts hidden, so show the empty state
+  syncNotePaneVisibility(); // startup: no note/PDF yet, so show the empty state
   el<HTMLButtonElement>("new-note").addEventListener("click", () => void createNote());
   emptyCreateBtn.addEventListener("click", () => {
     setEmptyStateError(null);
     void createNote();
   });
   emptyImportBtn.addEventListener("click", () => void importNote());
+  emptyPdfBtn.addEventListener("click", () => void openPdfFromEmptyState());
   searchEl.addEventListener("input", renderList);
 
   sidebarResizer.addEventListener("pointerdown", (e) => {
