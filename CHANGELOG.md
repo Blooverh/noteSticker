@@ -20,3 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendered-preview toggle, per-note Export-as-`.md`, reveal-in-file-manager,
   pin/always-on-top window controls, and external-edit reload/conflict
   handling via a filesystem watcher.
+- App color choice in Settings: pick Yellow (default), Blue, Green,
+  Purple, Rose, or Teal accent themes; the choice persists in
+  `settings.json` across restarts. The Settings header is now a gear
+  icon that rotates on hover.

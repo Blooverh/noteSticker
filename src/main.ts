@@ -1,4 +1,6 @@
 import { EditorView, basicSetup } from "codemirror";
+import { keymap } from "@codemirror/view";
+import { indentWithTab } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { invoke } from "@tauri-apps/api/core";
@@ -11,9 +13,11 @@ import {
   deriveTitle,
   filterNotes,
   formatModified,
+  normalizeAccentTheme,
   sortNotes,
   toSafeFilename,
   wordCount,
+  type AccentTheme,
   type NoteSummary,
   type ResolvedSettings,
 } from "./lib/notes";
@@ -39,20 +43,46 @@ const vaultPathEl = el<HTMLElement>("vault-path");
 const autostartToggle = el<HTMLInputElement>("autostart-toggle");
 const pinNoteBtn = el<HTMLButtonElement>("pin-note");
 const previewToggleBtn = el<HTMLButtonElement>("preview-toggle");
+const splitToggleBtn = el<HTMLButtonElement>("split-preview-toggle");
+const editorAreaEl = el<HTMLElement>("editor-area");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
 const sidebarResizer = el<HTMLElement>("sidebar-resizer");
+const accentSwatches = document.querySelectorAll<HTMLButtonElement>(".accent-swatch");
 
 let notes: NoteSummary[] = [];
 let currentFilename: string | null = null;
 let savedContent = "";
-let previewMode = false;
+type PreviewLayout = "edit" | "preview" | "split";
+let previewLayout: PreviewLayout = "edit";
+// Bumped whenever a preview render starts or the layout changes, so a
+// stale async render can detect it has been superseded and drop itself.
+let previewRenderSeq = 0;
 let alwaysOnTop = false;
 let conflictDiskContent: string | null = null;
+// Bumped by decisions that supersede an in-flight save (conflict load,
+// note switch, clean external reload, delete, vault change). A save that
+// captures the generation before such a decision must not apply its
+// savedContent/status bookkeeping when it completes afterwards.
+let saveGeneration = 0;
+// Serializes write_note calls: at most one flushSave write is in flight,
+// later callers wait for it and then re-evaluate against fresh state.
+let saveInFlight: Promise<boolean> | null = null;
 
 // Sidebar width bounds mirror the backend clamp in `set_sidebar_width`.
 const SIDEBAR_MIN_WIDTH = 180;
 const SIDEBAR_MAX_WIDTH = 520;
 let sidebarWidth = 262;
+
+let persistedAccentTheme: AccentTheme = "yellow";
+
+function applyAccentTheme(theme: unknown): AccentTheme {
+  const normalized = normalizeAccentTheme(theme);
+  document.documentElement.dataset.accentTheme = normalized;
+  accentSwatches.forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.accentTheme === normalized));
+  });
+  return normalized;
+}
 
 function setSidebarWidth(width: number): void {
   sidebarWidth = Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, Math.round(width)));
@@ -66,11 +96,21 @@ const scheduleSidebarWidthSave = debounce(() => {
   );
 }, 400);
 
+// Live preview re-render while in split mode (debounced). Guarded again
+// at fire time in case the layout changed while the timer was pending.
+const scheduleSplitPreviewRender = debounce(() => {
+  if (previewLayout !== "split") return;
+  void refreshPreview();
+}, 300);
+
 const editorView = new EditorView({
   parent: editorEl,
   state: EditorState.create({
     doc: "",
     extensions: [
+      // Tab/Shift-Tab indent inside the editor instead of moving focus
+      // out of it; listed first so this keymap takes precedence.
+      keymap.of([indentWithTab]),
       basicSetup,
       markdown(),
       EditorView.lineWrapping,
@@ -78,7 +118,10 @@ const editorView = new EditorView({
         if (update.docChanged) {
           updateWordCount();
           updateDirtyUi();
-          scheduleAutosave();
+          if (previewLayout === "split") scheduleSplitPreviewRender();
+          // While a conflict is pending the user must choose first;
+          // never schedule a save that would overwrite the disk version.
+          if (conflictDiskContent === null) scheduleAutosave();
         }
       }),
     ],
@@ -109,22 +152,68 @@ function updateDirtyUi() {
 
 const scheduleAutosave = debounce(() => void flushSave(), 400);
 
-async function flushSave(): Promise<boolean> {
-  if (!currentFilename || !isDirty()) return true;
+async function flushSave(opts: { force?: boolean } = {}): Promise<boolean> {
+  // Serialize: wait out any in-flight write, then re-evaluate against the
+  // state as it is now (the user may have typed, switched notes, or a
+  // conflict may have been detected/resolved in the meantime).
+  while (saveInFlight) {
+    await saveInFlight.catch(() => undefined);
+  }
+  if (!currentFilename) return true;
+  // A pending conflict owns the disk version until the user chooses:
+  // autosave, Ctrl+S, and the pre-save paths in open/create/rename/export
+  // must not preempt that choice by overwriting disk. "Keep mine" is the
+  // one path that clears the conflict first and then calls with force.
+  // Returning false lets callers that check the result abort (no switch,
+  // no rename, no export) instead of silently keeping mine.
+  if (conflictDiskContent !== null) return false;
+  // `force` (explicit "Keep mine") writes even when editor === savedContent,
+  // because disk may hold the external version while savedContent already
+  // equals the editor (e.g. an autosave flushed just before detection).
+  if (!opts.force && !isDirty()) return true;
+
   scheduleAutosave.cancel();
   const filename = currentFilename;
   const content = editorContent();
+  const generation = saveGeneration;
   setStatus("Saving…");
-  try {
-    await invoke("write_note", { filename, content });
+
+  const run = (async (): Promise<boolean> => {
+    try {
+      await invoke("write_note", { filename, content });
+    } catch (err) {
+      console.error("write_note failed", err);
+      if (
+        generation === saveGeneration &&
+        filename === currentFilename &&
+        conflictDiskContent === null
+      ) {
+        setStatus("Save failed");
+      }
+      return false;
+    }
+    // Superseded while writing (conflict load, note switch, clean external
+    // reload, delete): the write may have landed on disk, but applying
+    // savedContent/status now would clobber the newer decision's state.
+    if (
+      generation !== saveGeneration ||
+      filename !== currentFilename ||
+      conflictDiskContent !== null
+    ) {
+      return false;
+    }
     savedContent = content;
-    setStatus("Saved");
+    if (editorContent() === content) setStatus("Saved");
+    else updateDirtyUi(); // typed further while saving; still unsaved
     await refreshList({ keepSelection: true });
     return true;
-  } catch (err) {
-    setStatus("Save failed");
-    console.error("write_note failed", err);
-    return false;
+  })();
+
+  saveInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (saveInFlight === run) saveInFlight = null;
   }
 }
 
@@ -198,6 +287,13 @@ function renderList() {
 
 async function openNote(filename: string): Promise<void> {
   if (filename === currentFilename) return;
+  // Switching away with a conflict pending would have to guess: flushing
+  // keeps mine over the disk version, skipping the flush loses typing.
+  // Block the switch until the user chooses; neither version is lost.
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return;
+  }
   if (currentFilename && isDirty()) {
     const ok = await flushSave();
     if (!ok) return;
@@ -205,6 +301,7 @@ async function openNote(filename: string): Promise<void> {
   try {
     const content = await invoke<string>("read_note", { filename });
     currentFilename = filename;
+    saveGeneration++; // supersede any save still in flight for the old note
     savedContent = content;
     conflictDiskContent = null;
     conflictBanner.hidden = true;
@@ -216,7 +313,7 @@ async function openNote(filename: string): Promise<void> {
     setStatus("Saved");
     renderList();
     void invoke("set_last_opened", { filename }).catch(() => undefined);
-    if (!previewMode) editorView.focus();
+    if (previewLayout !== "preview") editorView.focus();
   } catch (err) {
     console.error("read_note failed", err);
     setStatus("Could not open note");
@@ -227,10 +324,15 @@ function updatePinButton() {
   const current = notes.find((n) => n.filename === currentFilename);
   const pinned = current?.pinned ?? false;
   pinNoteBtn.setAttribute("aria-pressed", String(pinned));
-  pinNoteBtn.textContent = pinned ? "Unpin note" : "Pin note";
+  pinNoteBtn.setAttribute("aria-label", pinned ? "Unpin note" : "Pin note");
+  pinNoteBtn.title = pinned ? "Unpin this note" : "Pin this note to the top of the list";
 }
 
 async function createNote(): Promise<void> {
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return;
+  }
   if (currentFilename && isDirty() && !(await flushSave())) return;
   try {
     const filename = await invoke<string>("create_note");
@@ -262,7 +364,12 @@ async function deleteCurrent(): Promise<void> {
     return;
   }
   currentFilename = null;
+  saveGeneration++; // supersede any save still in flight for the deleted note
   savedContent = "";
+  // The user confirmed deleting this note, conflict and all; clear the
+  // banner so it cannot outlive the file (or leak onto the next note).
+  conflictDiskContent = null;
+  conflictBanner.hidden = true;
   setEditorContent("");
   await refreshList();
   const next = notes[0];
@@ -272,6 +379,10 @@ async function deleteCurrent(): Promise<void> {
 
 async function renameCurrent(): Promise<void> {
   if (!currentFilename) return;
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return;
+  }
   const safe = toSafeFilename(filenameInput.value);
   if (!safe) {
     filenameInput.value = currentFilename.replace(/\.md$/i, "");
@@ -279,7 +390,10 @@ async function renameCurrent(): Promise<void> {
     return;
   }
   if (safe === currentFilename) return;
-  if (isDirty()) await flushSave();
+  // Abort if the pre-rename flush fails or is suppressed (e.g. a conflict
+  // was detected mid-flush); renaming anyway would strand the editor
+  // content under the old name while disk holds something else.
+  if (isDirty() && !(await flushSave())) return;
   try {
     const newFilename = await invoke<string>("rename_note", {
       oldFilename: currentFilename,
@@ -298,6 +412,10 @@ async function renameCurrent(): Promise<void> {
 
 async function exportCurrent(): Promise<void> {
   if (!currentFilename) return;
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return;
+  }
   if (!(await flushSave())) return;
   const stem = deriveTitle(editorContent(), currentFilename).replace(/[<>:"/\\|?*]/g, "-");
   const dest = await saveDialog({
@@ -315,34 +433,82 @@ async function exportCurrent(): Promise<void> {
   }
 }
 
+// Owns every piece of layout DOM state for the three modes. Any
+// in-flight preview render is invalidated (sequence bump) and a pending
+// debounced split render is cancelled when leaving split mode.
+function setPreviewLayout(mode: PreviewLayout): void {
+  previewLayout = mode;
+  previewRenderSeq++;
+  if (mode !== "split") scheduleSplitPreviewRender.cancel();
+  editorEl.hidden = mode === "preview";
+  previewEl.hidden = mode === "edit";
+  editorAreaEl.classList.toggle("split", mode === "split");
+  previewToggleBtn.setAttribute("aria-pressed", String(mode === "preview"));
+  previewToggleBtn.setAttribute("aria-label", mode === "preview" ? "Edit" : "Preview");
+  splitToggleBtn.setAttribute("aria-pressed", String(mode === "split"));
+  splitToggleBtn.setAttribute("aria-label", "Side by side preview");
+}
+
+// Renders the current doc into the preview pane. Read-only with respect
+// to the editor. A result is dropped if a newer render started or the
+// layout changed while it was in flight, so it can never overwrite a
+// fresher pane (or resurrect a hidden one) with stale content.
+async function refreshPreview(): Promise<void> {
+  const seq = ++previewRenderSeq;
+  const html = await renderPreview(editorContent());
+  if (seq !== previewRenderSeq || previewLayout === "edit") return;
+  previewEl.innerHTML = html;
+}
+
+async function enterPreviewLayout(mode: "preview" | "split"): Promise<void> {
+  setPreviewLayout(mode);
+  if (mode === "split") editorView.focus();
+  await refreshPreview();
+}
+
+// Preview button / Ctrl+P: edit → preview, preview → edit, split → preview.
 async function togglePreview(): Promise<void> {
-  previewMode = !previewMode;
-  previewToggleBtn.setAttribute("aria-pressed", String(previewMode));
-  previewToggleBtn.textContent = previewMode ? "Edit" : "Preview";
-  if (previewMode) {
-    previewEl.innerHTML = await renderPreview(editorContent());
-    previewEl.hidden = false;
-    editorEl.hidden = true;
-  } else {
-    previewEl.hidden = true;
-    editorEl.hidden = false;
+  if (previewLayout === "preview") {
+    setPreviewLayout("edit");
     editorView.focus();
+  } else {
+    await enterPreviewLayout("preview");
+  }
+}
+
+// Split button: edit → split, preview → split, split → edit.
+async function toggleSplitPreview(): Promise<void> {
+  if (previewLayout === "split") {
+    setPreviewLayout("edit");
+    editorView.focus();
+  } else {
+    await enterPreviewLayout("split");
   }
 }
 
 async function handleExternalChange(filenames: string[]): Promise<void> {
   await refreshList({ keepSelection: true });
   if (!currentFilename || !filenames.includes(currentFilename)) return;
+  const filename = currentFilename;
+  // Snapshot dirtiness before the read: an autosave already in flight may
+  // complete during the read and flip isDirty() to false (it writes mine
+  // and sets savedContent = mine). Deciding on the snapshot keeps such an
+  // external edit on the conflict path instead of silently reloading over
+  // the editor; the banner's click-time re-read then resolves it against
+  // whatever is actually on disk.
+  const wasDirty = isDirty();
 
   let disk: string;
   try {
-    disk = await invoke<string>("read_note", { filename: currentFilename });
+    disk = await invoke<string>("read_note", { filename });
   } catch {
     return; // deleted externally; the refreshed list already reflects it
   }
+  if (filename !== currentFilename) return; // switched away while reading
   if (disk === editorContent()) return; // our own write echoed back
 
-  if (!isDirty()) {
+  if (!isDirty() && !wasDirty) {
+    saveGeneration++; // supersede any save still in flight for this note
     savedContent = disk;
     setEditorContent(disk);
     updateWordCount();
@@ -350,6 +516,10 @@ async function handleExternalChange(filenames: string[]): Promise<void> {
   } else {
     conflictDiskContent = disk;
     conflictBanner.hidden = false;
+    // Stop the pending autosave now; flushSave/the editor listener also
+    // refuse to start saves while this is set, so disk keeps the external
+    // version until the user clicks "Load disk version" or "Keep mine".
+    scheduleAutosave.cancel();
   }
 }
 
@@ -360,6 +530,7 @@ async function loadSettings(): Promise<void> {
     vaultPathEl.title = settings.vaultPath;
     autostartToggle.checked = settings.autostart;
     if (settings.sidebarWidth != null) setSidebarWidth(settings.sidebarWidth);
+    persistedAccentTheme = applyAccentTheme(settings.accentTheme);
   } catch (err) {
     console.error("get_settings failed", err);
   }
@@ -423,6 +594,7 @@ async function init(): Promise<void> {
   });
 
   previewToggleBtn.addEventListener("click", () => void togglePreview());
+  splitToggleBtn.addEventListener("click", () => void toggleSplitPreview());
 
   alwaysOnTopBtn.addEventListener("click", async () => {
     alwaysOnTop = !alwaysOnTop;
@@ -440,20 +612,59 @@ async function init(): Promise<void> {
   });
   el<HTMLButtonElement>("delete-note").addEventListener("click", () => void deleteCurrent());
 
-  el<HTMLButtonElement>("conflict-reload").addEventListener("click", () => {
-    if (conflictDiskContent === null) return;
-    savedContent = conflictDiskContent;
-    setEditorContent(conflictDiskContent);
-    conflictDiskContent = null;
-    conflictBanner.hidden = true;
-    updateWordCount();
-    scheduleAutosave.cancel();
-    setStatus("Saved");
+  el<HTMLButtonElement>("conflict-reload").addEventListener("click", async () => {
+    if (conflictDiskContent === null || !currentFilename) return;
+    const filename = currentFilename;
+    // Supersede any save that was already in flight when the conflict was
+    // detected, and wait for it to settle before re-reading: its write may
+    // still land (disk = mine), and the re-read must observe that outcome
+    // instead of loading a stale snapshot that diverges from disk.
+    saveGeneration++;
+    if (saveInFlight) await saveInFlight.catch(() => undefined);
+    if (filename !== currentFilename || conflictDiskContent === null) return;
+
+    // Re-read at click time rather than trusting the banner's snapshot:
+    // the file may have been edited again while the banner was up, and
+    // editor === savedContent === disk must hold before claiming "Saved".
+    // If a newer external edit is detected (banner snapshot changes) while
+    // a re-read is in flight, loop and re-read again so we load the newest.
+    for (;;) {
+      if (filename !== currentFilename || conflictDiskContent === null) return;
+      const bannerSnapshot: string = conflictDiskContent;
+      let disk: string;
+      try {
+        disk = await invoke<string>("read_note", { filename });
+      } catch (err) {
+        console.error("read_note failed", err);
+        // e.g. deleted externally: never claim Saved for off-disk content.
+        // Keep the banner (and "Keep mine" as the way to recreate the file).
+        setStatus("Could not load disk version");
+        return;
+      }
+      if (filename !== currentFilename || conflictDiskContent === null) return;
+      if (conflictDiskContent !== bannerSnapshot) continue;
+
+      savedContent = disk;
+      setEditorContent(disk); // fires the editor listener → reschedules autosave…
+      conflictDiskContent = null;
+      conflictBanner.hidden = true;
+      updateWordCount();
+      scheduleAutosave.cancel(); // …so cancel AFTER setting the content
+      setStatus("Saved");
+      return;
+    }
   });
-  el<HTMLButtonElement>("conflict-keep").addEventListener("click", () => {
+  el<HTMLButtonElement>("conflict-keep").addEventListener("click", async () => {
+    if (conflictDiskContent === null) return;
+    // Clear the pending state first (this is what lets a save run at all),
+    // then force the write: editor may already equal savedContent if an
+    // autosave flushed just before the conflict was detected, in which
+    // case a plain flushSave() would early-return on !isDirty() and leave
+    // the external version on disk. force guarantees mine reaches disk.
+    // On failure flushSave sets "Save failed" and the editor stays unsaved.
     conflictDiskContent = null;
     conflictBanner.hidden = true;
-    void flushSave(); // editor still differs from savedContent → writes over disk version
+    await flushSave({ force: true });
   });
 
   el<HTMLButtonElement>("open-vault").addEventListener("click", () => {
@@ -468,6 +679,7 @@ async function init(): Promise<void> {
       vaultPathEl.textContent = resolved;
       vaultPathEl.title = resolved;
       currentFilename = null;
+      saveGeneration++; // supersede any save still in flight for the old vault
       conflictDiskContent = null;
       conflictBanner.hidden = true;
       await refreshList();
@@ -477,6 +689,21 @@ async function init(): Promise<void> {
       console.error("set_vault failed", err);
       setStatus("Could not change vault folder");
     }
+  });
+
+  accentSwatches.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const chosen = normalizeAccentTheme(btn.dataset.accentTheme);
+      const previousPersisted = persistedAccentTheme;
+      applyAccentTheme(chosen);
+      try {
+        const validated = await invoke<string>("set_accent_theme", { accentTheme: chosen });
+        persistedAccentTheme = applyAccentTheme(validated);
+      } catch (err) {
+        console.error("set_accent_theme failed", err);
+        applyAccentTheme(previousPersisted);
+      }
+    });
   });
 
   autostartToggle.addEventListener("change", async () => {

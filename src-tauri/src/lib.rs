@@ -23,6 +23,7 @@ pub struct AppInner {
     pub metadata: Metadata,
     pub autostart: bool,
     pub sidebar_width: Option<u32>,
+    pub accent_theme: String,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -89,6 +90,7 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) {
             vault_path: Some(inner.vault_path.to_string_lossy().into_owned()),
             autostart: enabled,
             sidebar_width: inner.sidebar_width,
+            accent_theme: inner.accent_theme.clone(),
         };
         let _ = save_settings_preserving_default(&inner, &settings);
     }
@@ -114,6 +116,8 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Result<ResolvedSettings, S
         vault_path: inner.vault_path.to_string_lossy().into_owned(),
         autostart: inner.autostart,
         sidebar_width: inner.sidebar_width,
+        // Expose only the resolved value, even if `inner` ever held a bogus id.
+        accent_theme: settings::normalize_accent_theme(&inner.accent_theme),
     })
 }
 
@@ -133,6 +137,7 @@ fn set_vault(app: AppHandle, path: String) -> Result<String, String> {
         vault_path: Some(new_vault.to_string_lossy().into_owned()),
         autostart: inner.autostart,
         sidebar_width: inner.sidebar_width,
+        accent_theme: inner.accent_theme.clone(),
     };
     save_settings_preserving_default(&inner, &settings)?;
     Ok(new_vault.to_string_lossy().into_owned())
@@ -270,9 +275,30 @@ fn set_sidebar_width(state: tauri::State<'_, AppState>, width: u32) -> Result<u3
         vault_path: Some(inner.vault_path.to_string_lossy().into_owned()),
         autostart: inner.autostart,
         sidebar_width: Some(clamped),
+        accent_theme: inner.accent_theme.clone(),
     };
     save_settings_preserving_default(&inner, &settings)?;
     Ok(clamped)
+}
+
+#[tauri::command]
+fn set_accent_theme(
+    state: tauri::State<'_, AppState>,
+    accent_theme: String,
+) -> Result<String, String> {
+    // Validate before touching any state: invalid input is an `Err`
+    // and leaves the persisted value unchanged.
+    let validated = settings::validate_accent_theme(&accent_theme)?;
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    inner.accent_theme = validated.clone();
+    let settings = Settings {
+        vault_path: Some(inner.vault_path.to_string_lossy().into_owned()),
+        autostart: inner.autostart,
+        sidebar_width: inner.sidebar_width,
+        accent_theme: validated.clone(),
+    };
+    save_settings_preserving_default(&inner, &settings)?;
+    Ok(validated)
 }
 
 // ---------------- App setup ----------------
@@ -321,6 +347,7 @@ pub fn run() {
                     metadata,
                     autostart: loaded.autostart,
                     sidebar_width: loaded.sidebar_width,
+                    accent_theme: settings::resolve_accent_theme(&loaded),
                     watcher: watcher_handle,
                 }),
             });
@@ -352,7 +379,8 @@ pub fn run() {
             get_last_opened,
             set_last_opened,
             apply_autostart,
-            set_sidebar_width
+            set_sidebar_width,
+            set_accent_theme
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteSticker");

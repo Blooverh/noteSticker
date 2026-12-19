@@ -18,6 +18,55 @@
   color-scheme: light dark;
 }
 
+/* Accent themes (light). Yellow reproduces the original default exactly. */
+:root[data-accent-theme="yellow"] {
+  --accent: #c98a2d;
+  --accent-hover: #b37922;
+  --hover: #f0ead9;
+  --active: #f7e8c8;
+  --banner-bg: #fdf3d7;
+}
+
+:root[data-accent-theme="blue"] {
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --hover: #e0eafc;
+  --active: #c7dbfc;
+  --banner-bg: #e8f0fe;
+}
+
+:root[data-accent-theme="green"] {
+  --accent: #2e7d46;
+  --accent-hover: #256a3a;
+  --hover: #e1f0e5;
+  --active: #c9e6d2;
+  --banner-bg: #e9f4ec;
+}
+
+:root[data-accent-theme="purple"] {
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --hover: #ede7fb;
+  --active: #ddd0fa;
+  --banner-bg: #f1ebfd;
+}
+
+:root[data-accent-theme="rose"] {
+  --accent: #c22e5c;
+  --accent-hover: #a9244e;
+  --hover: #fce3ec;
+  --active: #f8c9da;
+  --banner-bg: #fdeef3;
+}
+
+:root[data-accent-theme="teal"] {
+  --accent: #0f766e;
+  --accent-hover: #0d655e;
+  --hover: #dcf0ee;
+  --active: #bfe6e1;
+  --banner-bg: #e6f4f3;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #1d1c18;
@@ -29,6 +78,56 @@
     --active: #4a3f22;
     --banner-bg: #4a3d16;
     --shadow: none;
+  }
+
+  /* Accent themes (dark): darkened tints + slightly lightened accents.
+     Yellow-in-dark matches the original dark values exactly. */
+  :root[data-accent-theme="yellow"] {
+    --accent: #c98a2d;
+    --accent-hover: #b37922;
+    --hover: #322f26;
+    --active: #4a3f22;
+    --banner-bg: #4a3d16;
+  }
+
+  :root[data-accent-theme="blue"] {
+    --accent: #4b84eb;
+    --accent-hover: #3a6fd6;
+    --hover: #262f45;
+    --active: #334a75;
+    --banner-bg: #2f4370;
+  }
+
+  :root[data-accent-theme="green"] {
+    --accent: #4aa365;
+    --accent-hover: #3d8b55;
+    --hover: #26352a;
+    --active: #2f4f3a;
+    --banner-bg: #2a4836;
+  }
+
+  :root[data-accent-theme="purple"] {
+    --accent: #9668ef;
+    --accent-hover: #8251e0;
+    --hover: #332b4a;
+    --active: #46386a;
+    --banner-bg: #3f3462;
+  }
+
+  :root[data-accent-theme="rose"] {
+    --accent: #de5a84;
+    --accent-hover: #cb4570;
+    --hover: #3d2733;
+    --active: #5c2f47;
+    --banner-bg: #522a40;
+  }
+
+  :root[data-accent-theme="teal"] {
+    --accent: #2aa79b;
+    --accent-hover: #208a80;
+    --hover: #233d3b;
+    --active: #2e5551;
+    --banner-bg: #274c49;
   }
 }
 
@@ -93,6 +192,32 @@ button.danger-btn:hover {
   background: var(--danger);
   border-color: var(--danger);
   color: #fff;
+}
+
+/* Icon-only toolbar buttons: center the icons without shifting
+   the toolbar row height (18px icon + default button padding/border
+   matches the text buttons beside it). */
+#delete-note,
+#export-note,
+#reveal-note,
+#pin-note,
+#preview-toggle,
+#always-on-top,
+#split-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#delete-note .delete-icon,
+#export-note .export-icon,
+#reveal-note .reveal-icon,
+#pin-note .pin-icon,
+#preview-toggle .preview-icon,
+#always-on-top .always-on-top-icon,
+#split-preview-toggle .split-preview-icon {
+  display: block;
+  flex: 0 0 auto;
 }
 
 button[aria-pressed="true"] {
@@ -264,6 +389,123 @@ body.resizing-sidebar * {
   cursor: pointer;
   color: var(--text-muted);
   padding: 2px 4px;
+  list-style: none;
+}
+
+#settings-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+#settings-panel summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+.settings-gear {
+  display: inline-block;
+  vertical-align: -3px;
+  color: var(--text-muted);
+  transition:
+    transform 300ms ease,
+    color 300ms ease;
+}
+
+#settings-panel summary:hover .settings-gear,
+#settings-panel summary:focus-visible .settings-gear {
+  transform: rotate(60deg) scale(1.08);
+  color: var(--accent);
+}
+
+#settings-panel[open] summary .settings-gear {
+  transform: rotate(90deg);
+}
+
+/* Settings expand/collapse slide. Modern Chromium (incl. the Tauri
+   WebView2 runtime): animate the `::details-content` box height between
+   0 and auto. `interpolate-size: allow-keywords` makes the `auto`
+   endpoint interpolable, and `content-visibility ... allow-discrete`
+   keeps the content rendered while it collapses on close, hiding it
+   only once the height transition finishes. Closed height is 0 with
+   hidden overflow, so when fully closed the panel is exactly the
+   summary row; while animating, `#note-list` (flex: 1) absorbs the
+   height change instead of the panel overflowing the sidebar. */
+#settings-panel {
+  interpolate-size: allow-keywords;
+}
+
+#settings-panel::details-content {
+  height: 0;
+  overflow: hidden;
+  content-visibility: hidden;
+  interpolate-size: allow-keywords;
+  transition:
+    height 300ms ease,
+    content-visibility 300ms allow-discrete;
+}
+
+#settings-panel[open]::details-content {
+  height: auto;
+  content-visibility: visible;
+}
+
+/* Fallback for engines without `::details-content` (those rules are
+   simply dropped there): slide/fade the body in on open. Closing stays
+   instant on such engines — only the height transition above can
+   animate both directions. Disabled where the height transition
+   applies, so supporting engines don't double-animate. */
+#settings-panel[open] .settings-body {
+  animation: settings-body-in 300ms ease;
+}
+
+@keyframes settings-body-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@supports selector(#settings-panel::details-content) {
+  #settings-panel[open] .settings-body {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-gear {
+    transition: none;
+  }
+
+  #settings-panel summary:hover .settings-gear,
+  #settings-panel summary:focus-visible .settings-gear,
+  #settings-panel[open] summary .settings-gear {
+    transform: none;
+  }
+
+  #settings-panel::details-content {
+    transition: none;
+  }
+
+  #settings-panel[open] .settings-body {
+    animation: none;
+  }
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .settings-body {
@@ -306,6 +548,89 @@ body.resizing-sidebar * {
   color: var(--text-muted);
 }
 
+.accent-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.accent-swatches {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.accent-swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--panel-border);
+  box-shadow: none;
+  flex: 0 0 auto;
+}
+
+.accent-swatch[data-accent-theme="yellow"] {
+  background: #c98a2d;
+  border-color: #c98a2d;
+}
+
+.accent-swatch[data-accent-theme="blue"] {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+
+.accent-swatch[data-accent-theme="green"] {
+  background: #2e7d46;
+  border-color: #2e7d46;
+}
+
+.accent-swatch[data-accent-theme="purple"] {
+  background: #7c3aed;
+  border-color: #7c3aed;
+}
+
+.accent-swatch[data-accent-theme="rose"] {
+  background: #c22e5c;
+  border-color: #c22e5c;
+}
+
+.accent-swatch[data-accent-theme="teal"] {
+  background: #0f766e;
+  border-color: #0f766e;
+}
+
+.accent-swatch:hover {
+  filter: brightness(1.08);
+}
+
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.accent-swatch[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--panel),
+    0 0 0 4px var(--accent);
+}
+
+.accent-swatch[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
 /* ---------- Main pane ---------- */
 
 #main-pane {
@@ -336,15 +661,20 @@ body.resizing-sidebar * {
 #filename-input {
   width: 210px;
   padding: 5px 8px;
-  border: 1px solid transparent;
+  border: 1px solid var(--panel-border);
   border-radius: 6px;
-  background: transparent;
+  background: var(--bg);
   font-weight: 600;
 }
 
-#filename-input:hover,
+#filename-input:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+  box-shadow: var(--shadow);
+}
+
 #filename-input:focus {
-  border-color: var(--panel-border);
+  border-color: var(--accent-hover);
   background: var(--bg);
 }
 
@@ -398,14 +728,19 @@ body.resizing-sidebar * {
 }
 
 #editor .cm-lineNumbers .cm-gutterElement {
-  color: #fff;
-  min-width: 14px;
-  padding: 0 2px 0 3px;
+  color: color-mix(in srgb, var(--text-muted) 60%, transparent);
+  min-width: 10px;
+  padding: 0 1px 0 2px;
+  font-size: 11px;
+  /* 24px = editor font-size (15px) x scroller line-height (1.6): the
+     smaller glyphs keep a full-height line box so each number stays
+     aligned with its editor line. */
+  line-height: 24px;
 }
 
 #editor .cm-lineNumbers .cm-activeLineGutter {
   background: transparent;
-  color: #fff;
+  color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 
 #preview {
@@ -414,6 +749,23 @@ body.resizing-sidebar * {
   padding: 18px 28px 40px;
   line-height: 1.65;
   font-size: 15px;
+}
+
+/* Side-by-side preview: editor and rendered preview share the pane
+   50/50, each scrolling independently. */
+#editor-area.split {
+  display: flex;
+}
+
+#editor-area.split #editor,
+#editor-area.split #preview {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+#editor-area.split #preview {
+  border-left: 1px solid var(--panel-border);
+  padding: 18px 20px 40px;
 }
 
 #preview h1,
@@ -466,11 +818,11 @@ body.resizing-sidebar * {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 6px 14px;
-  border-top: 1px solid var(--panel-border);
+  padding: 4px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--panel-border) 70%, transparent);
   color: var(--text-muted);
-  font-size: 12px;
-  background: var(--panel);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--panel) 65%, transparent);
 }
 
 #statusbar .spacer {
