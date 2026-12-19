@@ -329,11 +329,35 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .resolve(".", BaseDirectory::AppData)
-                .map_err(|e| format!("resolve app data dir: {e}"))?;
-            std::fs::create_dir_all(&app_data_dir)?;
+            // Tauri panics in its Ready handler on any setup() Err, so
+            // app-data failures must degrade to a temp-dir fallback
+            // (log-and-continue, like tray/watcher/shortcuts below)
+            // rather than aborting launch.
+            let fallback_dir = std::env::temp_dir().join("com.blooverh.notesticker");
+            let mut app_data_dir = match app.path().resolve(".", BaseDirectory::AppData) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    eprintln!(
+                        "resolve app data dir failed, falling back to {}: {e}",
+                        fallback_dir.display()
+                    );
+                    fallback_dir.clone()
+                }
+            };
+            if let Err(e) = std::fs::create_dir_all(&app_data_dir) {
+                eprintln!(
+                    "create app data dir {} failed, falling back to {}: {e}",
+                    app_data_dir.display(),
+                    fallback_dir.display()
+                );
+                app_data_dir = fallback_dir;
+                if let Err(e) = std::fs::create_dir_all(&app_data_dir) {
+                    eprintln!(
+                        "create fallback app data dir {} failed: {e}",
+                        app_data_dir.display()
+                    );
+                }
+            }
 
             let settings_path = app_data_dir.join("settings.json");
             let metadata_path = app_data_dir.join("metadata.json");
