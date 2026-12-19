@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
 
+### Fixed
+
+- macOS release builds are now ad-hoc code-signed, so downloaded builds
+  no longer fail to open with "damaged and can't be opened"; the release
+  workflow verifies the bundle signature on macOS runners. Builds remain
+  unsigned/not notarized, so Gatekeeper may still ask before first launch.
+
 ## [1.0.2] - 2026-12-19
 
 ### Added

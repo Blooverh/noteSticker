@@ -35,6 +35,19 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
+      # macOS only: ad-hoc sign the bundle so tauri-bundler generates a valid
+      # Contents/_CodeSignature/CodeResources seal. Without a signing identity
+      # the bundler skips signing entirely and Gatekeeper reports the
+      # downloaded app as "damaged and can't be opened" (no Open Anyway path).
+      # Setting APPLE_SIGNING_IDENTITY via $GITHUB_ENV only on macOS keeps it
+      # entirely unset on Windows (not even empty), leaves the single shared
+      # tauri-action step below unchanged, and keeps a no-config-change upgrade
+      # path: swap "-" for a Developer ID identity (plus the certificate /
+      # notarization secrets) here later. This is unrelated to
+      # TAURI_SIGNING_PRIVATE_KEY below, which is the updater's minisign key.
+      - name: Set ad-hoc signing identity (macOS only)
+        if: runner.os == 'macOS'
+        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,3 +59,18 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+      # macOS only: fail the release job if the produced bundle's seal is
+      # invalid (e.g. CodeResources missing), instead of shipping a download
+      # that macOS will call "damaged". Gated on runner.os, so this step
+      # cannot run - or fail the job - on Windows.
+      - name: Verify macOS code signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="$(find src-tauri/target -type d -name '*.app' -path '*/bundle/macos/*' | head -n 1)"
+          if [ -z "$app" ]; then
+            echo "::error::No .app bundle found under src-tauri/target"
+            exit 1
+          fi
+          echo "Verifying ad-hoc code signature of $app"
+          codesign --verify --deep --strict --verbose=2 "$app"
