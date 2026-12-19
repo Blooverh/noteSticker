@@ -77,9 +77,14 @@ by the manual smoke checklist in `.github/pull_request_template.md`.
 GitHub Flow with a protected `main`:
 
 1. Branch from `main`: `feature/<change>`, `fix/<change>`, `chore/<change>`
-2. Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`)
-3. Open a PR — CI must pass (frontend + Rust tests on Windows & macOS,
-   rustfmt, clippy). Complete the manual smoke checklist.
+2. Conventional Commits (`feat:`, `fix:`, `chore:`, `test:`) — subject
+   plus a body describing what was done and why (key files / behaviour
+   changes); no subject-only commits.
+3. Open a PR with a filled-in description — CI must pass (frontend + Rust
+   tests on Windows & macOS, rustfmt, clippy), and the description must
+   substantively describe what changed and why, tests run, and any manual
+   follow-ups (an empty or template-only description is incomplete).
+   Complete the manual smoke checklist.
 4. Squash-merge, delete the branch.
 
 ### Releases
