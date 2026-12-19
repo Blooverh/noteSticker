@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer fail to open with "damaged and can't be opened"; the release
   workflow verifies the bundle signature on macOS runners. Builds remain
   unsigned/not notarized, so Gatekeeper may still ask before first launch.
+- macOS launch no longer aborts if the app-data directory cannot be
+  resolved or created; setup falls back to a temp directory.
 
 ## [1.0.2] - 2026-12-19
 
