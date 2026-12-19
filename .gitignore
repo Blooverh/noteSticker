@@ -1,0 +1,27 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+src-tauri/target/
+src-tauri/gen/
+
+# Environment and logs
+.env
+.env.*
+!.env.example
+*.log
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local user vault data (notes live in ~/Documents/NoteSticker by default;
+# this guards against a vault accidentally placed inside the repo)
+NoteSticker/
+
+# Personal, per-service AI agents: local-only, never committed.
+# starter.md is the committed exception forkers copy to create their own.
+.opencode/agents/*
+!.opencode/agents/starter.md
