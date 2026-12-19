@@ -364,7 +364,12 @@ pub fn run() {
                 }),
             });
 
-            tray::build_tray(app.handle(), loaded.autostart)?;
+            // Tray failure is non-fatal (mirrors shortcuts/watcher above):
+            // a menu/template-icon error must not abort startup, leaving at
+            // least the window and global shortcuts usable without a tray.
+            if let Err(e) = tray::build_tray(app.handle(), loaded.autostart) {
+                eprintln!("tray setup failed, continuing without tray: {e}");
+            }
             shortcuts::register_all(app.handle());
             Ok(())
         })
