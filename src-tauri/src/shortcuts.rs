@@ -71,8 +71,10 @@ mod tests {
 
     #[test]
     fn modifiers_match_platform_convention() {
+        // HotKey::new normalizes META to SUPER, so the stored mods on
+        // macOS contain SUPER (the Command key), not META.
         #[cfg(target_os = "macos")]
-        assert!(toggle_shortcut().mods.contains(Modifiers::META));
+        assert!(toggle_shortcut().mods.contains(Modifiers::SUPER));
         #[cfg(not(target_os = "macos"))]
         assert!(toggle_shortcut().mods.contains(Modifiers::CONTROL));
         assert!(toggle_shortcut().mods.contains(Modifiers::ALT));

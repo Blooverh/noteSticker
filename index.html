@@ -49,22 +49,29 @@
         </details>
       </aside>
 
-      <main id="main-pane">
-        <div id="empty-state" hidden>
-          <h2>No notes yet</h2>
-          <p>Create your first Markdown note to get started.</p>
-          <button id="empty-new-note" class="primary-btn" type="button">
-            + New note
-          </button>
-        </div>
+      <div
+        id="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuemin="180"
+        aria-valuemax="520"
+        aria-valuenow="262"
+        tabindex="0"
+        title="Drag to resize sidebar"
+      ></div>
 
+      <main id="main-pane">
         <div id="note-pane" hidden>
           <div id="toolbar">
             <input
               id="filename-input"
               type="text"
+              placeholder="Untitled note"
               aria-label="Note file name"
               title="Rename file (change name and press Enter)"
+              autocomplete="off"
+              spellcheck="false"
             />
             <span id="save-status" role="status"></span>
             <div class="toolbar-actions">

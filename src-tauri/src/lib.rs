@@ -22,6 +22,7 @@ pub struct AppInner {
     pub metadata_path: PathBuf,
     pub metadata: Metadata,
     pub autostart: bool,
+    pub sidebar_width: Option<u32>,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -87,6 +88,7 @@ pub fn set_autostart(app: &AppHandle, enabled: bool) {
         let settings = Settings {
             vault_path: Some(inner.vault_path.to_string_lossy().into_owned()),
             autostart: enabled,
+            sidebar_width: inner.sidebar_width,
         };
         let _ = save_settings_preserving_default(&inner, &settings);
     }
@@ -111,6 +113,7 @@ fn get_settings(state: tauri::State<'_, AppState>) -> Result<ResolvedSettings, S
     Ok(ResolvedSettings {
         vault_path: inner.vault_path.to_string_lossy().into_owned(),
         autostart: inner.autostart,
+        sidebar_width: inner.sidebar_width,
     })
 }
 
@@ -129,6 +132,7 @@ fn set_vault(app: AppHandle, path: String) -> Result<String, String> {
     let settings = Settings {
         vault_path: Some(new_vault.to_string_lossy().into_owned()),
         autostart: inner.autostart,
+        sidebar_width: inner.sidebar_width,
     };
     save_settings_preserving_default(&inner, &settings)?;
     Ok(new_vault.to_string_lossy().into_owned())
@@ -257,6 +261,20 @@ fn apply_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn set_sidebar_width(state: tauri::State<'_, AppState>, width: u32) -> Result<u32, String> {
+    let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+    let clamped = width.clamp(180, 520);
+    inner.sidebar_width = Some(clamped);
+    let settings = Settings {
+        vault_path: Some(inner.vault_path.to_string_lossy().into_owned()),
+        autostart: inner.autostart,
+        sidebar_width: Some(clamped),
+    };
+    save_settings_preserving_default(&inner, &settings)?;
+    Ok(clamped)
+}
+
 // ---------------- App setup ----------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -302,6 +320,7 @@ pub fn run() {
                     metadata_path,
                     metadata,
                     autostart: loaded.autostart,
+                    sidebar_width: loaded.sidebar_width,
                     watcher: watcher_handle,
                 }),
             });
@@ -332,7 +351,8 @@ pub fn run() {
             set_pinned,
             get_last_opened,
             set_last_opened,
-            apply_autostart
+            apply_autostart,
+            set_sidebar_width
         ])
         .run(tauri::generate_context!())
         .expect("error while running NoteSticker");
