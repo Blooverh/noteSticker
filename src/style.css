@@ -776,6 +776,16 @@ body.resizing-sidebar * {
   border-color: var(--accent);
 }
 
+.empty-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.empty-option:disabled:hover {
+  background: var(--panel);
+  border-color: var(--panel-border);
+}
+
 .empty-option-icon {
   display: block;
   color: var(--accent);
@@ -919,6 +929,32 @@ body.resizing-pdf * {
 #pdf-resizer[hidden],
 #pdf-status[hidden] {
   display: none;
+}
+
+/* PDF-only mode (PDF open, no note open; class toggled by
+   syncNotePaneVisibility): the editor area shows ONLY the PDF pane,
+   full-width, ignoring --pdf-width; toolbar/statusbar are hidden.
+   The PDF header controls (title/page info/zoom/close) stay visible
+   and functional. Selectors outrank the .with-pdf/.split rules. */
+#note-pane.pdf-only #toolbar,
+#note-pane.pdf-only #statusbar,
+#note-pane.pdf-only #conflict-banner {
+  display: none;
+}
+
+#note-pane.pdf-only #editor-area {
+  display: flex;
+}
+
+#note-pane.pdf-only #editor-area #editor,
+#note-pane.pdf-only #editor-area #preview,
+#note-pane.pdf-only #editor-area #pdf-resizer {
+  display: none;
+}
+
+#note-pane.pdf-only #editor-area #pdf-pane {
+  flex: 1 1 auto;
+  border-left: none;
 }
 
 #pdf-header {
