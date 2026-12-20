@@ -91,7 +91,15 @@ pub fn build_tray(app: &AppHandle, autostart_enabled: bool) -> tauri::Result<()>
                 let _ = autostart_item.set_checked(next);
                 crate::set_autostart(app, next);
             }
-            MENU_QUIT => app.exit(0),
+            MENU_QUIT => {
+                // Release global hotkeys before exiting so a quit instance
+                // cannot linger holding its combos, racing the next launch
+                // (dev restart, autostart relaunch) into
+                // `ERROR_HOTKEY_ALREADY_REGISTERED`. Process exit would
+                // free them too; this makes the quit path deterministic.
+                crate::shortcuts::unregister_all(app);
+                app.exit(0);
+            }
             _ => {}
         })
         .build(app)?;

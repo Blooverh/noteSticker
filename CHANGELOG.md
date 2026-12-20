@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session-only PDF viewer: open any .pdf from disk via a new toolbar button and read it in a resizable pane beside the editor (fit-to-width with 50%–250% zoom, scrolling pages, powered by pdf.js). PDFs are never copied into the vault, linked to a note, or remembered across restarts, and are capped at 100 MiB.
 - Open PDF from the empty state: the welcome panel shown when no note is open now has an "Open PDF" option that opens a PDF from disk full-width for the session (PDF-only mode); opening or creating a note moves the same PDF beside the editor.
 
+### Fixed
+
+- Global-shortcut conflicts are now reported accurately: if a combo
+  (e.g. `Ctrl+Alt+M`) is already in use, the warning names the combo and
+  no longer blames a second NoteSticker instance — it explains that
+  closing the window only hides to the tray (use tray Quit to fully
+  exit) and how to find stray copies holding the combo. Tray Quit now
+  explicitly releases global hotkeys before exiting.
+
 ## [1.0.3] - 2026-12-20
 
 ### Fixed
