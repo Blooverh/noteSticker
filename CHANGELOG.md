@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unsigned/not notarized, so Gatekeeper may still ask before first launch.
 - macOS launch no longer aborts if the app-data directory cannot be
   resolved or created; setup falls back to a temp directory.
+- Clarified the dev/log warning when a global shortcut combo (e.g.
+  `Ctrl+Alt+M`) is already registered by another app or a running
+  NoteSticker instance; registration remains non-fatal and the other
+  shortcut is unaffected.
 
 ## [1.0.2] - 2026-12-19
 
