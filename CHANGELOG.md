@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closing the window only hides to the tray (use tray Quit to fully
   exit) and how to find stray copies holding the combo. Tray Quit now
   explicitly releases global hotkeys before exiting.
+- Fixed duplicate Windows tray icons: config and in-app trays used to show
+  two icons from one process. Now exactly one tray icon (app icon + menu) is
+  shown and removed explicitly on Quit; startup logs exe path + PID for
+  Task Manager matching, and shortcut-conflict warnings flag older-build/stray copies.
 
 ## [1.0.3] - 2026-12-20
 
