@@ -30,6 +30,22 @@ import {
   formatUpdateAvailableText,
   formatUpToDateText,
 } from "./lib/updates";
+import {
+  PDF_PANE_DEFAULT_PERCENT,
+  PDF_PANE_MAX_PERCENT,
+  PDF_PANE_MIN_PERCENT,
+  PDF_ZOOM_DEFAULT_FACTOR,
+  PDF_ZOOM_MAX_FACTOR,
+  PDF_ZOOM_MIN_FACTOR,
+  clampPdfPanePercent,
+  clampPdfZoom,
+  pdfBasename,
+  stepPdfZoom,
+  toPdfBytes,
+} from "./lib/pdf";
+// Top-level import is only the worker *URL* (a string); the pdf.js
+// library itself is lazy-loaded via dynamic import in openPdf().
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "./style.css";
 
 function el<T extends HTMLElement>(id: string): T {
@@ -63,6 +79,18 @@ const emptyStateErrorEl = el<HTMLElement>("empty-state-error");
 const emptyCreateBtn = el<HTMLButtonElement>("empty-create");
 const emptyImportBtn = el<HTMLButtonElement>("empty-import");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
+const pdfToggleBtn = el<HTMLButtonElement>("pdf-toggle");
+const pdfResizerEl = el<HTMLElement>("pdf-resizer");
+const pdfPaneEl = el<HTMLElement>("pdf-pane");
+const pdfTitleEl = el<HTMLElement>("pdf-title");
+const pdfPageInfoEl = el<HTMLElement>("pdf-page-info");
+const pdfZoomOutBtn = el<HTMLButtonElement>("pdf-zoom-out");
+const pdfZoomLevelEl = el<HTMLElement>("pdf-zoom-level");
+const pdfZoomInBtn = el<HTMLButtonElement>("pdf-zoom-in");
+const pdfCloseBtn = el<HTMLButtonElement>("pdf-close");
+const pdfStatusEl = el<HTMLElement>("pdf-status");
+const pdfScrollEl = el<HTMLElement>("pdf-scroll");
+const pdfPagesEl = el<HTMLElement>("pdf-pages");
 const sidebarResizer = el<HTMLElement>("sidebar-resizer");
 const accentSwatches = document.querySelectorAll<HTMLButtonElement>(".accent-swatch");
 
@@ -74,6 +102,28 @@ let previewLayout: PreviewLayout = "edit";
 // Bumped whenever a preview render starts or the layout changes, so a
 // stale async render can detect it has been superseded and drop itself.
 let previewRenderSeq = 0;
+
+// --- Session-only PDF pane state (independent of the open note; never
+// persisted, never copied to the vault). ---
+type PdfJsModule = typeof import("pdfjs-dist");
+type PdfDocument = Awaited<ReturnType<PdfJsModule["getDocument"]>["promise"]>;
+type PdfLoadingTask = ReturnType<PdfJsModule["getDocument"]>;
+type PdfRenderTask = ReturnType<
+  Awaited<ReturnType<PdfDocument["getPage"]>>["render"]
+>;
+let pdfOpen = false;
+let pdfDoc: PdfDocument | null = null;
+let pdfLoadingTask: PdfLoadingTask | null = null;
+let currentPdfRenderTask: PdfRenderTask | null = null;
+// Bumped whenever a PDF render/load starts or the pane closes/replaces,
+// mirroring previewRenderSeq, so stale async work drops itself.
+let pdfRenderSeq = 0;
+// 1 = 100% = exactly fit-to-pane-width; see lib/pdf.ts.
+let pdfZoomFactor: number = PDF_ZOOM_DEFAULT_FACTOR;
+// Session-only pane width (% of editor area); no backend persistence.
+let pdfPanePercent: number = PDF_PANE_DEFAULT_PERCENT;
+let pdfJsPromise: Promise<PdfJsModule> | null = null;
+
 let alwaysOnTop = false;
 let conflictDiskContent: string | null = null;
 // Bumped by decisions that supersede an in-flight save (conflict load,
@@ -127,6 +177,274 @@ const scheduleSplitPreviewRender = debounce(() => {
   if (previewLayout !== "split") return;
   void refreshPreview();
 }, 300);
+
+// Debounced PDF re-render (zoom / resizer / window resize). Guarded at
+// fire time in case the pane closed or the doc was replaced meanwhile.
+const schedulePdfRender = debounce(() => {
+  if (!pdfOpen || !pdfDoc) return;
+  void renderPdfPages();
+}, 150);
+
+function loadPdfJs(): Promise<PdfJsModule> {
+  if (!pdfJsPromise) {
+    pdfJsPromise = import("pdfjs-dist")
+      .then((mod) => {
+        mod.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+        return mod;
+      })
+      .catch((err) => {
+        pdfJsPromise = null; // allow a later retry to re-import
+        throw err;
+      });
+  }
+  return pdfJsPromise;
+}
+
+function destroyPdfLoadingTask(task: PdfLoadingTask): void {
+  void task.destroy().catch(() => undefined);
+}
+
+function setPdfStatus(text: string, isError = false): void {
+  pdfStatusEl.textContent = text;
+  pdfStatusEl.hidden = text === "";
+  pdfStatusEl.classList.toggle("pdf-status-error", isError && text !== "");
+}
+
+function updatePdfZoomUi(): void {
+  pdfZoomFactor = clampPdfZoom(pdfZoomFactor);
+  pdfZoomLevelEl.textContent = `${Math.round(pdfZoomFactor * 100)}%`;
+  pdfZoomOutBtn.disabled = !pdfDoc || pdfZoomFactor <= PDF_ZOOM_MIN_FACTOR;
+  pdfZoomInBtn.disabled = !pdfDoc || pdfZoomFactor >= PDF_ZOOM_MAX_FACTOR;
+}
+
+function setPdfPanePercent(pct: number): void {
+  pdfPanePercent = clampPdfPanePercent(pct);
+  editorAreaEl.style.setProperty("--pdf-width", `${pdfPanePercent}%`);
+  const rounded = Math.round(pdfPanePercent);
+  pdfResizerEl.setAttribute("aria-valuenow", String(rounded));
+  pdfResizerEl.setAttribute("aria-valuetext", `${rounded}% of editor width`);
+}
+
+// Invalidates any in-flight PDF load/render, cancels the current render
+// task and destroys the loaded document. Synchronous state teardown;
+// the actual worker destruction settles asynchronously.
+function disposePdfDocument(): void {
+  pdfRenderSeq++;
+  schedulePdfRender.cancel();
+  try {
+    currentPdfRenderTask?.cancel();
+  } catch {
+    // Render task already finished/cancelled; nothing to do.
+  }
+  currentPdfRenderTask = null;
+  const task = pdfLoadingTask;
+  pdfLoadingTask = null;
+  pdfDoc = null;
+  if (task) destroyPdfLoadingTask(task);
+  pdfPagesEl.textContent = "";
+}
+
+// Hides the PDF pane and disposes its document. Deliberately does NOT
+// call setPreviewLayout: while the PDF is open the preview layout is
+// already "edit", and preview/split toggles close the PDF *before*
+// entering their own mode. Keeps closePdf() recursion-free.
+function closePdf(): void {
+  disposePdfDocument();
+  pdfOpen = false;
+  pdfZoomFactor = PDF_ZOOM_DEFAULT_FACTOR;
+  pdfTitleEl.textContent = "";
+  pdfTitleEl.title = "";
+  pdfPageInfoEl.textContent = "";
+  setPdfStatus("");
+  pdfPaneEl.hidden = true;
+  pdfResizerEl.hidden = true;
+  editorAreaEl.classList.remove("with-pdf");
+  pdfToggleBtn.setAttribute("aria-pressed", "false");
+  updatePdfZoomUi();
+}
+
+// Renders every page of the current document sequentially into
+// #pdf-pages at fit-width × zoomFactor (from page 1's viewport, per
+// spec), canvas-only. Seq-guarded like refreshPreview: a superseded
+// render drops itself instead of painting over a fresher pane.
+async function renderPdfPages(): Promise<void> {
+  const doc = pdfDoc;
+  if (!doc || !pdfOpen) return;
+  const seq = ++pdfRenderSeq;
+  try {
+    try {
+      currentPdfRenderTask?.cancel();
+    } catch {
+      // Previous task already finished; ignore.
+    }
+    currentPdfRenderTask = null;
+    const previousScrollTop = pdfScrollEl.scrollTop;
+    pdfPagesEl.textContent = "";
+
+    const styles = window.getComputedStyle(pdfScrollEl);
+    const paddingX =
+      (parseFloat(styles.paddingLeft) || 0) +
+      (parseFloat(styles.paddingRight) || 0);
+    const scrollbarWidth = Math.max(
+      0,
+      pdfScrollEl.offsetWidth - pdfScrollEl.clientWidth,
+    );
+    const availableWidth =
+      pdfScrollEl.clientWidth - paddingX - scrollbarWidth;
+    if (availableWidth <= 0) return;
+
+    const firstPage = await doc.getPage(1);
+    if (seq !== pdfRenderSeq || pdfDoc !== doc) return;
+    const baseViewport = firstPage.getViewport({ scale: 1 });
+    if (!baseViewport.width) return;
+    const fitScale = availableWidth / baseViewport.width;
+    const cssScale = fitScale * pdfZoomFactor;
+
+    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
+      if (seq !== pdfRenderSeq || pdfDoc !== doc) return;
+      const page =
+        pageNumber === 1 ? firstPage : await doc.getPage(pageNumber);
+      if (seq !== pdfRenderSeq || pdfDoc !== doc) return;
+
+      const viewport = page.getViewport({ scale: cssScale });
+      const canvas = document.createElement("canvas");
+      canvas.className = "pdf-page";
+      canvas.setAttribute("aria-label", `Page ${pageNumber} of ${doc.numPages}`);
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      canvas.style.width = `${viewport.width}px`;
+      canvas.style.height = `${viewport.height}px`;
+      pdfPagesEl.appendChild(canvas);
+
+      const renderTask = page.render({
+        canvas,
+        viewport,
+        ...(dpr !== 1 ? { transform: [dpr, 0, 0, dpr, 0, 0] } : {}),
+      });
+      currentPdfRenderTask = renderTask;
+      try {
+        await renderTask.promise;
+      } catch (err) {
+        if (seq !== pdfRenderSeq) return; // cancelled/superseded
+        throw err;
+      } finally {
+        if (currentPdfRenderTask === renderTask) currentPdfRenderTask = null;
+      }
+    }
+
+    if (seq !== pdfRenderSeq || pdfDoc !== doc) return;
+    pdfScrollEl.scrollTop = previousScrollTop;
+  } catch (err) {
+    if (seq !== pdfRenderSeq || !pdfOpen) return;
+    console.error("PDF rendering failed", err);
+    const detail =
+      err instanceof Error && err.message
+        ? err.message
+        : typeof err === "string" && err
+          ? err
+          : "";
+    setPdfStatus(
+      detail ? `Could not render PDF: ${detail}` : "Could not render PDF.",
+      true,
+    );
+  }
+}
+
+async function openPdf(): Promise<void> {
+  // Dialog FIRST: cancelling must be a total no-op (no layout change,
+  // no pane churn), so nothing below runs until a file is picked.
+  let selected: unknown;
+  try {
+    selected = await openDialog({
+      multiple: false,
+      title: "Open PDF",
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+  } catch (err) {
+    console.error("Open PDF dialog failed", err);
+    return;
+  }
+  if (!selected || typeof selected !== "string") return; // picker cancelled
+
+  // Committed to opening/replacing: force plain edit layout (PDF and
+  // preview/split are mutually exclusive), dispose any prior document.
+  setPreviewLayout("edit");
+  disposePdfDocument();
+  pdfOpen = true;
+  pdfZoomFactor = PDF_ZOOM_DEFAULT_FACTOR;
+  pdfTitleEl.textContent = pdfBasename(selected);
+  pdfTitleEl.title = selected;
+  pdfPageInfoEl.textContent = "";
+  pdfPaneEl.hidden = false;
+  pdfResizerEl.hidden = false;
+  editorAreaEl.classList.add("with-pdf");
+  pdfToggleBtn.setAttribute("aria-pressed", "true");
+  updatePdfZoomUi();
+  setPdfStatus("Loading PDF…");
+
+  const seq = ++pdfRenderSeq;
+  try {
+    const raw = await invoke<unknown>("read_pdf", { path: selected });
+    if (seq !== pdfRenderSeq || !pdfOpen) return;
+    const data = toPdfBytes(raw);
+
+    const pdfjs = await loadPdfJs();
+    if (seq !== pdfRenderSeq || !pdfOpen) return;
+
+    const loadingTask = pdfjs.getDocument({ data });
+    pdfLoadingTask = loadingTask;
+    const doc = await loadingTask.promise;
+    if (seq !== pdfRenderSeq || !pdfOpen) {
+      if (pdfLoadingTask === loadingTask) {
+        pdfLoadingTask = null;
+        destroyPdfLoadingTask(loadingTask);
+      }
+      return;
+    }
+
+    pdfDoc = doc;
+    pdfPageInfoEl.textContent =
+      doc.numPages === 1 ? "1 page" : `${doc.numPages} pages`;
+    setPdfStatus("");
+    updatePdfZoomUi();
+    await renderPdfPages();
+  } catch (err) {
+    if (seq !== pdfRenderSeq || !pdfOpen) return;
+    console.error("read_pdf / pdf.js failed", err);
+    pdfDoc = null;
+    if (pdfLoadingTask) {
+      const task = pdfLoadingTask;
+      pdfLoadingTask = null;
+      destroyPdfLoadingTask(task);
+    }
+    pdfPagesEl.textContent = "";
+    pdfPageInfoEl.textContent = "";
+    const detail =
+      err instanceof Error && err.message
+        ? err.message
+        : typeof err === "string" && err
+          ? err
+          : "";
+    setPdfStatus(
+      detail
+        ? `Could not open PDF: ${detail}`
+        : "Could not open PDF. The file may be corrupt or not a valid PDF.",
+      true,
+    );
+    updatePdfZoomUi();
+    // Pane stays open with a working close button; the editor and the
+    // note save-status are deliberately untouched.
+  }
+}
+
+async function togglePdf(): Promise<void> {
+  if (pdfOpen) {
+    closePdf();
+    return;
+  }
+  await openPdf();
+}
 
 const editorView = new EditorView({
   parent: editorEl,
@@ -560,6 +878,9 @@ async function enterPreviewLayout(mode: "preview" | "split"): Promise<void> {
 
 // Preview button / Ctrl+P: edit → preview, preview → edit, split → preview.
 async function togglePreview(): Promise<void> {
+  // PDF and preview/split are mutually exclusive: close the PDF first
+  // (closePdf does not touch the preview layout, so no recursion).
+  if (pdfOpen) closePdf();
   if (previewLayout === "preview") {
     setPreviewLayout("edit");
     editorView.focus();
@@ -570,6 +891,7 @@ async function togglePreview(): Promise<void> {
 
 // Split button: edit → split, preview → split, split → edit.
 async function toggleSplitPreview(): Promise<void> {
+  if (pdfOpen) closePdf();
   if (previewLayout === "split") {
     setPreviewLayout("edit");
     editorView.focus();
@@ -785,6 +1107,71 @@ async function init(): Promise<void> {
     e.preventDefault();
     setSidebarWidth(next);
     scheduleSidebarWidthSave();
+  });
+
+  // Session-only PDF pane width (no backend persistence, unlike the
+  // sidebar). Initialise the CSS var + ARIA value from the default.
+  setPdfPanePercent(pdfPanePercent);
+  updatePdfZoomUi();
+
+  pdfResizerEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    pdfResizerEl.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing-pdf");
+    const areaWidth = editorAreaEl.clientWidth;
+    const startX = e.clientX;
+    const startPercent = pdfPanePercent;
+    const onMove = (ev: PointerEvent) => {
+      if (!areaWidth) return;
+      // The PDF pane is on the right: dragging left grows it.
+      setPdfPanePercent(
+        startPercent - ((ev.clientX - startX) / areaWidth) * 100,
+      );
+    };
+    const onUp = () => {
+      document.body.classList.remove("resizing-pdf");
+      pdfResizerEl.removeEventListener("pointermove", onMove);
+      pdfResizerEl.removeEventListener("pointerup", onUp);
+      pdfResizerEl.removeEventListener("pointercancel", onUp);
+      // Re-render once at the final width (pages are fit-width based).
+      schedulePdfRender();
+    };
+    pdfResizerEl.addEventListener("pointermove", onMove);
+    pdfResizerEl.addEventListener("pointerup", onUp);
+    pdfResizerEl.addEventListener("pointercancel", onUp);
+  });
+  pdfResizerEl.addEventListener("keydown", (e) => {
+    let next: number | null = null;
+    // aria-valuenow is the PDF pane's own percent: ArrowLeft moves the
+    // resizer left, which widens the right-hand PDF pane.
+    if (e.key === "ArrowLeft") next = pdfPanePercent + 2;
+    else if (e.key === "ArrowRight") next = pdfPanePercent - 2;
+    else if (e.key === "Home") next = PDF_PANE_MIN_PERCENT;
+    else if (e.key === "End") next = PDF_PANE_MAX_PERCENT;
+    if (next === null) return;
+    e.preventDefault();
+    setPdfPanePercent(next);
+    schedulePdfRender();
+  });
+
+  pdfToggleBtn.addEventListener("click", () => void togglePdf());
+  pdfCloseBtn.addEventListener("click", () => closePdf());
+  pdfZoomInBtn.addEventListener("click", () => {
+    pdfZoomFactor = stepPdfZoom(pdfZoomFactor, 1);
+    updatePdfZoomUi();
+    schedulePdfRender();
+  });
+  pdfZoomOutBtn.addEventListener("click", () => {
+    pdfZoomFactor = stepPdfZoom(pdfZoomFactor, -1);
+    updatePdfZoomUi();
+    schedulePdfRender();
+  });
+
+  // Fit-width rendering tracks the pane width, so a window resize
+  // while the PDF is open needs a (debounced) re-render.
+  window.addEventListener("resize", () => {
+    if (pdfOpen && pdfDoc) schedulePdfRender();
   });
 
   filenameInput.addEventListener("keydown", (e) => {
