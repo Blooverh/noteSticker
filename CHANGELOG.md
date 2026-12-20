@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
 
+## [1.0.3] - 2026-12-20
+
 ### Fixed
 
 - macOS release builds are now ad-hoc code-signed, so downloaded builds
@@ -40,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Ctrl+Alt+M`) is already registered by another app or a running
   NoteSticker instance; registration remains non-fatal and the other
   shortcut is unaffected.
+- Internal: synced `package-lock.json` root version with `package.json`
+  so the lockfile no longer reports a stale version (PR #20).
 
 ## [1.0.2] - 2026-12-19
 
