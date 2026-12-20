@@ -69,9 +69,11 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 /// by another app still reports `false`). A failure past that guard is
 /// therefore an OS-level conflict (`RegisterHotKey` reporting
 /// `ERROR_HOTKEY_ALREADY_REGISTERED` on Windows): some other process —
-/// a stray still-running NoteSticker (a previous dev run, or the
-/// autostart release build whose window was closed to the tray instead
-/// of quit via the tray menu) or an unrelated app — owns the combo.
+/// a stray still-running NoteSticker (a previous dev run, the autostart
+/// release build whose window was closed to the tray instead of quit
+/// via the tray menu, or an older build predating this identifier /
+/// single-instance setup, which this instance cannot govern) or an
+/// unrelated app — owns the combo.
 /// The warning says so explicitly so the user can find and free it,
 /// instead of blaming this instance. Each shortcut is attempted
 /// independently, so one failure never affects the other.
@@ -92,14 +94,18 @@ pub fn register_all(app: &AppHandle) {
         if let Err(e) = manager.register(shortcut) {
             #[cfg(target_os = "macos")]
             const STRAY_HINT: &str = "check Activity Monitor for stray NoteSticker \
-                copies left by a previous dev run or autostart";
+                copies (previous dev run, autostart, or an older build this \
+                instance cannot govern); end them";
             #[cfg(target_os = "windows")]
             const STRAY_HINT: &str = "check Task Manager > Details for stray \
-                notesticker.exe / NoteSticker.exe copies left by a previous dev \
-                run or autostart";
+                notesticker.exe / NoteSticker.exe copies (previous dev run, \
+                autostart, or an older build this instance cannot govern — a \
+                logo tray icon with no menu beside the working menu icon \
+                points to such a copy); end them";
             #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            const STRAY_HINT: &str = "check for stray NoteSticker processes left \
-                by a previous dev run or autostart";
+            const STRAY_HINT: &str = "check for stray NoteSticker processes \
+                (previous dev run, autostart, or an older build this instance \
+                cannot govern); end them";
             eprintln!(
                 "global shortcut for {label} ({combo}) unavailable: {e} — this \
                  instance does not hold it, so another process owns the combo: a \
