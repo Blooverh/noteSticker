@@ -29,6 +29,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the vault, from icon options in the editor area.
 - Session-only PDF viewer: open any .pdf from disk via a new toolbar button and read it in a resizable pane beside the editor (fit-to-width with 50%–250% zoom, scrolling pages, powered by pdf.js). PDFs are never copied into the vault, linked to a note, or remembered across restarts, and are capped at 100 MiB.
 
+## [1.0.3] - 2026-12-20
+
+### Fixed
+
+- macOS release builds are now ad-hoc code-signed, so downloaded builds
+  no longer fail to open with "damaged and can't be opened"; the release
+  workflow verifies the bundle signature on macOS runners. Builds remain
+  unsigned/not notarized, so Gatekeeper may still ask before first launch.
+- macOS launch no longer aborts if the app-data directory cannot be
+  resolved or created; setup falls back to a temp directory.
+- Clarified the dev/log warning when a global shortcut combo (e.g.
+  `Ctrl+Alt+M`) is already registered by another app or a running
+  NoteSticker instance; registration remains non-fatal and the other
+  shortcut is unaffected.
+- Internal: synced `package-lock.json` root version with `package.json`
+  so the lockfile no longer reports a stale version (PR #20).
+
 ## [1.0.2] - 2026-12-19
 
 ### Added

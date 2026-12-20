@@ -1,6 +1,6 @@
 [package]
 name = "notesticker"
-version = "1.0.2"
+version = "1.0.3"
 description = "Cross-platform tray quick-notes app storing notes as Markdown files"
 authors = ["NoteSticker contributors"]
 edition = "2021"

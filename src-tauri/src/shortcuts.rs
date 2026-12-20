@@ -53,7 +53,7 @@ pub fn register_all(app: &AppHandle) {
         ("new note", new_note_shortcut()),
     ] {
         if let Err(e) = manager.register(shortcut) {
-            eprintln!("global shortcut for {label} unavailable: {e}");
+            eprintln!("global shortcut for {label} unavailable: {e} — combo already in use by another app or a running NoteSticker instance (hidden in tray / previous dev run / autostart); continuing without it (non-fatal, other shortcut unaffected)");
         }
     }
 }
