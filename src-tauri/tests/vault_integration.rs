@@ -5,8 +5,8 @@
 use std::fs;
 
 use notesticker_lib::vault::{
-    create_note, delete_note, export_note, list_notes, read_note, rename_note, write_note,
-    Metadata, NoteMeta,
+    create_note, delete_note, list_notes, read_note, rename_note, validate_relative_entry_path,
+    validate_relative_note_path, write_note, Metadata, NoteMeta,
 };
 use tempfile::tempdir;
 
@@ -26,7 +26,8 @@ fn full_note_lifecycle() {
 
     let notes = list_notes(vault, &Metadata::default()).unwrap();
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].title, "Groceries");
+    // Title is always the filename stem, never the "# Groceries" heading.
+    assert_eq!(notes[0].title, name.strip_suffix(".md").unwrap());
     assert!(notes[0].snippet.contains("milk"));
 
     let renamed = rename_note(vault, &name, "Groceries.md").unwrap();
@@ -67,11 +68,16 @@ fn pinned_metadata_flows_into_listing() {
 fn traversal_is_rejected_by_every_entry_point() {
     let dir = tempdir().unwrap();
     let vault = dir.path();
+    // Note: `sub/note.md` is no longer bad input - subdirectory notes are
+    // addressed by vault-relative path (covered below). Traversal,
+    // absolute, hidden, and non-.md relative paths stay rejected.
     for bad in [
         "../outside.md",
         "..\\outside.md",
         "/abs/path.md",
-        "sub/note.md",
+        "C:\\outside.md",
+        ".hidden/note.md",
+        "sub/note.txt",
     ] {
         assert!(read_note(vault, bad).is_err(), "read {bad}");
         assert!(write_note(vault, bad, "x").is_err(), "write {bad}");
@@ -82,16 +88,140 @@ fn traversal_is_rejected_by_every_entry_point() {
 }
 
 #[test]
-fn export_writes_a_standalone_copy() {
+fn recursive_listing_includes_subdirs_files_and_skips_hidden() {
     let dir = tempdir().unwrap();
     let vault = dir.path();
-    let name = create_note(vault).unwrap();
-    write_note(vault, &name, "# Export me\n\nbody").unwrap();
+    fs::write(vault.join("root.md"), "# Root\n\nroot body").unwrap();
+    let projects = vault.join("Projects");
+    fs::create_dir_all(projects.join("Nested")).unwrap();
+    fs::write(projects.join("idea.md"), "# Idea\n\nidea body").unwrap();
+    fs::write(projects.join("report.pdf"), b"%PDF-fake").unwrap();
+    fs::write(projects.join("data.csv"), "a,b").unwrap();
+    fs::write(projects.join("README"), "extensionless").unwrap();
+    fs::write(projects.join("Nested").join("deep.pdf"), b"%PDF-deep").unwrap();
+    fs::create_dir(vault.join("EmptyDir")).unwrap();
+    fs::write(vault.join(".hidden.md"), "hidden").unwrap();
+    fs::create_dir_all(vault.join(".hiddenDir")).unwrap();
+    fs::write(vault.join(".hiddenDir").join("secret.md"), "secret").unwrap();
 
-    let out_dir = tempdir().unwrap();
-    let dest = out_dir.path().join("exported file.md");
-    export_note(vault, &name, &dest).unwrap();
-    assert_eq!(fs::read_to_string(&dest).unwrap(), "# Export me\n\nbody");
-    // The vault note is untouched by export.
-    assert_eq!(read_note(vault, &name).unwrap(), "# Export me\n\nbody");
+    let mut meta = Metadata::default();
+    meta.notes.insert(
+        "Projects/idea.md".into(),
+        NoteMeta {
+            pinned: true,
+            color: None,
+        },
+    );
+
+    let notes = list_notes(vault, &meta).unwrap();
+    let mut relative_paths: Vec<_> = notes.iter().map(|n| n.relative_path.clone()).collect();
+    relative_paths.sort();
+    assert_eq!(
+        relative_paths,
+        vec![
+            "EmptyDir",
+            "Projects",
+            "Projects/Nested",
+            "Projects/Nested/deep.pdf",
+            "Projects/README",
+            "Projects/data.csv",
+            "Projects/idea.md",
+            "Projects/report.pdf",
+            "root.md",
+        ]
+    );
+
+    let by_relative = |rel: &str| {
+        notes
+            .iter()
+            .find(|n| n.relative_path == rel)
+            .unwrap_or_else(|| panic!("missing entry {rel}"))
+    };
+
+    let idea = by_relative("Projects/idea.md");
+    assert_eq!(idea.kind, "note");
+    assert_eq!(idea.extension, "md");
+    assert_eq!(idea.filename, "idea.md");
+    assert!(idea.pinned);
+
+    let report = by_relative("Projects/report.pdf");
+    assert_eq!(report.kind, "pdf");
+    assert_eq!(report.extension, "pdf");
+    assert_eq!(report.title, "report");
+    // Non-.md snippet is the parent relative path.
+    assert_eq!(report.snippet, "Projects");
+    assert!(!report.pinned);
+
+    let csv = by_relative("Projects/data.csv");
+    assert_eq!(csv.kind, "file");
+    assert_eq!(csv.extension, "csv");
+
+    let readme = by_relative("Projects/README");
+    assert_eq!(readme.kind, "file");
+    assert_eq!(readme.extension, "");
+
+    let projects_entry = by_relative("Projects");
+    assert_eq!(projects_entry.kind, "directory");
+    assert_eq!(projects_entry.extension, "");
+    assert_eq!(projects_entry.snippet, "");
+
+    assert_eq!(by_relative("EmptyDir").kind, "directory");
+}
+
+#[test]
+fn subdir_note_roundtrip_rename_and_delete() {
+    let dir = tempdir().unwrap();
+    let vault = dir.path();
+
+    write_note(vault, "Projects/idea.md", "# Idea\n\nv1").unwrap();
+    assert_eq!(
+        read_note(vault, "Projects/idea.md").unwrap(),
+        "# Idea\n\nv1"
+    );
+    write_note(vault, "Projects/idea.md", "v2").unwrap();
+    assert_eq!(read_note(vault, "Projects/idea.md").unwrap(), "v2");
+
+    let renamed = rename_note(vault, "Projects/idea.md", "Renamed.md").unwrap();
+    assert_eq!(renamed, "Projects/Renamed.md");
+    assert!(vault.join("Projects").join("Renamed.md").exists());
+    assert!(!vault.join("Renamed.md").exists());
+    assert_eq!(read_note(vault, "Projects/Renamed.md").unwrap(), "v2");
+
+    // Root rename is unchanged.
+    write_note(vault, "root.md", "root body").unwrap();
+    assert_eq!(
+        rename_note(vault, "root.md", "Root2.md").unwrap(),
+        "Root2.md"
+    );
+    assert!(vault.join("Root2.md").exists());
+
+    delete_note(vault, "Projects/Renamed.md").unwrap();
+    assert!(!vault.join("Projects").join("Renamed.md").exists());
+}
+
+#[test]
+fn relative_path_validators_accept_and_reject() {
+    assert_eq!(validate_relative_note_path("a/b.md").unwrap(), "a/b.md");
+    assert_eq!(validate_relative_note_path("note.md").unwrap(), "note.md");
+    assert_eq!(validate_relative_note_path("a\\b.md").unwrap(), "a/b.md");
+    for bad in [
+        "../evil.md",
+        "a/../../evil.md",
+        "/abs.md",
+        "C:\\evil.md",
+        "a//b.md",
+        ".hidden/note.md",
+        "a/note.txt",
+        "a/.md",
+        "",
+    ] {
+        assert!(validate_relative_note_path(bad).is_err(), "{bad}");
+    }
+
+    assert_eq!(validate_relative_entry_path("a/b.pdf").unwrap(), "a/b.pdf");
+    assert_eq!(validate_relative_entry_path("dir").unwrap(), "dir");
+    assert_eq!(validate_relative_entry_path("file").unwrap(), "file");
+    for bad in ["../evil", "/abs", "C:\\evil", ".hidden/x", "a//b", ""] {
+        assert!(validate_relative_entry_path(bad).is_err(), "{bad}");
+    }
 }

@@ -1,5 +1,12 @@
+export type NoteEntryKind = "note" | "pdf" | "file" | "directory";
+
 export interface NoteSummary {
   filename: string;
+  /** Forward-slash vault-relative path; unique identity for every entry. */
+  relativePath: string;
+  kind: NoteEntryKind;
+  /** Lowercase extension without a dot; "" for directories/extensionless files. */
+  extension: string;
   title: string;
   snippet: string;
   /** Unix seconds, or null if unavailable. */
@@ -18,26 +25,30 @@ export function normalizeAccentTheme(value: unknown): AccentTheme {
     : "yellow";
 }
 
+export const EDITOR_FONT_SIZE_MIN = 10;
+export const EDITOR_FONT_SIZE_MAX = 20;
+export const DEFAULT_EDITOR_FONT_SIZE = 15;
+
+/** Mirror of the backend clamp for `editor_font_size`; the backend is the
+ *  authority on persist, this only sanitizes hand-edited/absent values. */
+export function normalizeEditorFontSize(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_EDITOR_FONT_SIZE;
+  }
+  return Math.min(
+    EDITOR_FONT_SIZE_MAX,
+    Math.max(EDITOR_FONT_SIZE_MIN, Math.round(value)),
+  );
+}
+
 export interface ResolvedSettings {
   vaultPath: string;
   autostart: boolean;
+  alwaysOnTop: boolean;
   sidebarWidth: number | null;
+  sidebarCollapsed: boolean;
   accentTheme: string;
-}
-
-/** Display title: first heading, else first non-empty line, else filename stem. */
-export function deriveTitle(content: string, filename: string): string {
-  for (const raw of content.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const heading = line.replace(/^#{1,6}\s+/, "");
-    return truncate(heading, 80);
-  }
-  return filename.replace(/\.md$/i, "") || "Untitled";
-}
-
-export function truncate(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  editorFontSize: number;
 }
 
 /** Pinned first, then most recently modified first. Stable for equal keys. */
@@ -48,7 +59,8 @@ export function sortNotes(notes: NoteSummary[]): NoteSummary[] {
   });
 }
 
-/** Case-insensitive substring match across title, snippet, and filename. */
+/** Case-insensitive substring match across title, snippet, filename,
+ *  vault-relative path, and extension. */
 export function filterNotes(notes: NoteSummary[], query: string): NoteSummary[] {
   const q = query.trim().toLowerCase();
   if (!q) return notes;
@@ -56,8 +68,39 @@ export function filterNotes(notes: NoteSummary[], query: string): NoteSummary[] 
     (n) =>
       n.title.toLowerCase().includes(q) ||
       n.snippet.toLowerCase().includes(q) ||
-      n.filename.toLowerCase().includes(q),
+      n.filename.toLowerCase().includes(q) ||
+      (n.relativePath ?? "").toLowerCase().includes(q) ||
+      (n.extension ?? "").toLowerCase().includes(q),
   );
+}
+
+/**
+ * Collapsed-rail labels, index-aligned with the input order: per-prefix
+ * counters incremented in rendered order (e.g. [md, pdf, csv, pdf, dir]
+ * -> [MD1, PDF1, CSV1, PDF2, DIR1]). Prefix is DIR for directories, MD
+ * for notes, PDF for PDFs, otherwise the sanitized uppercase extension
+ * ([A-Z0-9] only) or FILE when there is none.
+ */
+export function collapsedEntryLabels(entries: NoteSummary[]): string[] {
+  const counters = new Map<string, number>();
+  return entries.map((entry) => {
+    let prefix: string;
+    if (entry.kind === "directory") {
+      prefix = "DIR";
+    } else if (entry.kind === "note") {
+      prefix = "MD";
+    } else if (entry.kind === "pdf") {
+      prefix = "PDF";
+    } else {
+      const sanitized = (entry.extension ?? "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "");
+      prefix = sanitized || "FILE";
+    }
+    const next = (counters.get(prefix) ?? 0) + 1;
+    counters.set(prefix, next);
+    return `${prefix}${next}`;
+  });
 }
 
 /**

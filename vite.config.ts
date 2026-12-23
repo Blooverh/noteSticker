@@ -11,6 +11,13 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  // pdf.js must not be pre-bundled by the dev server; its worker is
+  // loaded via the ?url asset import (and the library is dynamic-imported),
+  // which dev pre-bundling misresolves on macOS ("Failed to resolve import
+  // pdfjs-dist/build/pdf.worker.min.mjs?url" / internal server error).
+  optimizeDeps: {
+    exclude: ["pdfjs-dist"],
+  },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {
     target:

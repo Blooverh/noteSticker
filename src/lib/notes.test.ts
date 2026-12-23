@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ACCENT_THEMES,
+  collapsedEntryLabels,
   debounce,
-  deriveTitle,
   filterNotes,
   normalizeAccentTheme,
+  normalizeEditorFontSize,
   sortNotes,
   toSafeFilename,
   wordCount,
@@ -13,6 +14,9 @@ import {
 
 const note = (over: Partial<NoteSummary> = {}): NoteSummary => ({
   filename: "a.md",
+  relativePath: "a.md",
+  kind: "note",
+  extension: "md",
   title: "Alpha",
   snippet: "first note",
   modified: 100,
@@ -43,24 +47,28 @@ describe("normalizeAccentTheme", () => {
   });
 });
 
-describe("deriveTitle", () => {
-  it("prefers the first heading", () => {
-    expect(deriveTitle("# Shopping list\n\nmilk", "x.md")).toBe("Shopping list");
+describe("normalizeEditorFontSize", () => {
+  it("returns in-range sizes unchanged", () => {
+    expect(normalizeEditorFontSize(10)).toBe(10);
+    expect(normalizeEditorFontSize(15)).toBe(15);
+    expect(normalizeEditorFontSize(20)).toBe(20);
   });
 
-  it("falls back to the first non-empty line", () => {
-    expect(deriveTitle("\n\n  plain title  \nbody", "x.md")).toBe("plain title");
+  it("clamps out-of-range sizes to 10..20", () => {
+    expect(normalizeEditorFontSize(9)).toBe(10);
+    expect(normalizeEditorFontSize(21)).toBe(20);
+    expect(normalizeEditorFontSize(0)).toBe(10);
   });
 
-  it("falls back to the filename stem for empty content", () => {
-    expect(deriveTitle("", "2026-01-01-120000.md")).toBe("2026-01-01-120000");
-    expect(deriveTitle("   \n", "note.md")).toBe("note");
+  it("rounds fractional sizes", () => {
+    expect(normalizeEditorFontSize(14.6)).toBe(15);
   });
 
-  it("truncates very long titles", () => {
-    const title = deriveTitle("x".repeat(200), "a.md");
-    expect(title.length).toBeLessThanOrEqual(80);
-    expect(title.endsWith("…")).toBe(true);
+  it("falls back to 15 for non-finite or non-number values", () => {
+    expect(normalizeEditorFontSize(NaN)).toBe(15);
+    expect(normalizeEditorFontSize(undefined)).toBe(15);
+    expect(normalizeEditorFontSize("15")).toBe(15);
+    expect(normalizeEditorFontSize(null)).toBe(15);
   });
 });
 
@@ -99,6 +107,123 @@ describe("filterNotes", () => {
 
   it("returns all notes for an empty query", () => {
     expect(filterNotes(notes, "  ")).toHaveLength(2);
+  });
+
+  it("matches the vault-relative path, including folder names", () => {
+    const entries = [
+      note({
+        filename: "idea.md",
+        relativePath: "Projects/idea.md",
+        title: "Idea",
+        snippet: "",
+      }),
+      note({
+        filename: "todo.md",
+        relativePath: "todo.md",
+        title: "Todo",
+        snippet: "",
+      }),
+    ];
+    expect(filterNotes(entries, "projects")).toHaveLength(1);
+    expect(filterNotes(entries, "Projects/idea")).toHaveLength(1);
+    expect(filterNotes(entries, "PROJECTS/IDEA.MD")).toHaveLength(1);
+  });
+
+  it("matches by extension alone", () => {
+    const entries = [
+      note({
+        filename: "annual",
+        relativePath: "archive/annual",
+        kind: "pdf",
+        extension: "pdf",
+        title: "Annual",
+        snippet: "",
+      }),
+      note({
+        filename: "data",
+        relativePath: "data",
+        kind: "file",
+        extension: "csv",
+        title: "Data",
+        snippet: "",
+      }),
+    ];
+    expect(filterNotes(entries, "pdf").map((n) => n.filename)).toEqual(["annual"]);
+    expect(filterNotes(entries, "CSV").map((n) => n.filename)).toEqual(["data"]);
+  });
+});
+
+describe("collapsedEntryLabels", () => {
+  it("counts per prefix in rendered order, interleaved kinds included", () => {
+    const entries = [
+      note({ relativePath: "a.md", kind: "note", extension: "md" }),
+      note({ relativePath: "b.pdf", kind: "pdf", extension: "pdf" }),
+      note({ relativePath: "c.csv", kind: "file", extension: "csv" }),
+      note({ relativePath: "d.pdf", kind: "pdf", extension: "pdf" }),
+      note({ relativePath: "Projects", kind: "directory", extension: "" }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual([
+      "MD1",
+      "PDF1",
+      "CSV1",
+      "PDF2",
+      "DIR1",
+    ]);
+  });
+
+  it("increments MD and DIR counters independently", () => {
+    const entries = [
+      note({ relativePath: "a.md", kind: "note", extension: "md" }),
+      note({ relativePath: "x.md", kind: "note", extension: "md" }),
+      note({ relativePath: "One", kind: "directory", extension: "" }),
+      note({ relativePath: "Two", kind: "directory", extension: "" }),
+      note({ relativePath: "y.md", kind: "note", extension: "md" }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual([
+      "MD1",
+      "MD2",
+      "DIR1",
+      "DIR2",
+      "MD3",
+    ]);
+  });
+
+  it("uses FILE for extensionless files", () => {
+    const entries = [
+      note({ relativePath: "LICENSE", kind: "file", extension: "" }),
+      note({ relativePath: "README", kind: "file", extension: "" }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual(["FILE1", "FILE2"]);
+  });
+
+  it("uses the last-segment extension for tar.gz-style names", () => {
+    const entries = [
+      note({
+        filename: "archive.tar.gz",
+        relativePath: "archive.tar.gz",
+        kind: "file",
+        extension: "gz",
+      }),
+      note({
+        filename: "backup.tar.gz",
+        relativePath: "backup.tar.gz",
+        kind: "file",
+        extension: "gz",
+      }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual(["GZ1", "GZ2"]);
+  });
+
+  it("sanitizes extensions to uppercase [A-Z0-9] and falls back to FILE", () => {
+    const entries = [
+      note({ relativePath: "a.a-b", kind: "file", extension: "a-b" }),
+      note({ relativePath: "b.!!", kind: "file", extension: "!!" }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual(["AB1", "FILE1"]);
+  });
+
+  it("returns an empty array for no entries", () => {
+    expect(collapsedEntryLabels([])).toEqual([]);
   });
 });
 
