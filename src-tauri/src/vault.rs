@@ -122,7 +122,7 @@ fn validate_relative_path(path: &str, require_md: bool) -> Result<String, String
     if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
         return Err("path must be relative".into());
     }
-    let components: Vec<&str> = trimmed.split(|c| c == '/' || c == '\\').collect();
+    let components: Vec<&str> = trimmed.split(['/', '\\']).collect();
     for component in &components {
         if component.is_empty() || component.trim().is_empty() {
             return Err("path contains an empty component".into());
