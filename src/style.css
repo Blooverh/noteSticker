@@ -14,6 +14,8 @@
   --banner-bg: #fdf3d7;
   --shadow: 0 1px 3px rgba(60, 50, 20, 0.08);
   --sidebar-width: 262px;
+  --sidebar-collapsed-width: 80px;
+  --editor-font-size: 15px;
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   color-scheme: light dark;
 }
@@ -198,7 +200,6 @@ button.danger-btn:hover {
    the toolbar row height (18px icon + default button padding/border
    matches the text buttons beside it). */
 #delete-note,
-#export-note,
 #reveal-note,
 #pin-note,
 #preview-toggle,
@@ -211,7 +212,6 @@ button.danger-btn:hover {
 }
 
 #delete-note .delete-icon,
-#export-note .export-icon,
 #reveal-note .reveal-icon,
 #pin-note .pin-icon,
 #preview-toggle .preview-icon,
@@ -296,6 +296,48 @@ body.resizing-sidebar * {
   letter-spacing: 0.2px;
 }
 
+/* Sidebar collapse toggle (double chevrons): right-aligned in the
+   brand row when expanded. Exactly one icon shows per state —
+   chevrons-left (collapse) expanded, chevrons-right (expand)
+   collapsed; syncSidebarCollapsedUi also flips aria-expanded/label. */
+#sidebar-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  flex: 0 0 auto;
+}
+
+#sidebar-toggle .sidebar-toggle-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+#sidebar-toggle .icon-expand {
+  display: none;
+}
+
+body.sidebar-collapsed #sidebar-toggle .icon-collapse {
+  display: none;
+}
+
+body.sidebar-collapsed #sidebar-toggle .icon-expand {
+  display: block;
+}
+
+/* Collapsed-rail search affordance: hidden while expanded (the text
+   #search input shows instead), shown as a boxed magnifier when
+   collapsed. Clicking it expands the sidebar and focuses #search. */
+#search-toggle {
+  display: none;
+}
+
+#search-toggle .search-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
 #search {
   width: 100%;
   padding: 7px 10px;
@@ -307,6 +349,16 @@ body.resizing-sidebar * {
 #new-note {
   width: 100%;
   padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.new-note-plus {
+  line-height: 1;
+  font-size: 16px;
+  flex: 0 0 auto;
 }
 
 #note-list {
@@ -347,6 +399,30 @@ body.resizing-sidebar * {
   text-overflow: ellipsis;
 }
 
+.note-snippet {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Small muted type badge for non-note entries (PDF/CSV/DIR/FILE…);
+   deliberately quieter than the red pinned style. */
+.entry-type-badge {
+  flex: 0 0 auto;
+  align-self: center;
+  padding: 1px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
 .note-meta {
   display: flex;
   justify-content: space-between;
@@ -355,26 +431,179 @@ body.resizing-sidebar * {
   color: var(--text-muted);
 }
 
-.note-snippet {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12px;
-  color: var(--text-muted);
+.pinned-icon {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  flex: 0 0 auto;
+  /* Clearly red pin (no red theme variable exists for this; --danger is
+     a muted terracotta used for destructive actions, so keep pinned
+     state distinct with an explicit red). SVG inherits via currentColor. */
+  color: #d32f2f;
+  line-height: 0;
 }
 
-.pinned-badge {
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+.pinned-pin {
+  display: block;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
 }
 
 .list-empty {
   color: var(--text-muted);
   padding: 12px 8px;
   font-size: 13px;
+}
+
+/* ---------- Collapsed sidebar rail (body.sidebar-collapsed) ----------
+   Narrow rail via --sidebar-collapsed-width; the persisted expanded
+   --sidebar-width is untouched. No PERMANENT width transition on
+   #sidebar: the drag resizer updates --sidebar-width on every
+   pointermove, so a permanent transition would make dragging lag
+   behind the pointer. The toggle animation is instead scoped to
+   `body.sidebar-animating` below, which main.ts adds only for the
+   duration of a collapse/expand toggle and removes by timeout. */
+body.sidebar-collapsed #sidebar {
+  width: var(--sidebar-collapsed-width);
+  flex-basis: var(--sidebar-collapsed-width);
+  padding: 14px 8px;
+}
+
+/* Toggle-only width animation. Active ONLY while main.ts has
+   `sidebar-animating` on <body> (added just before the
+   `sidebar-collapsed` class flips, removed ~240ms later by timeout —
+   see syncSidebarCollapsedUi), so resizer drags at rest never see a
+   transition. The collapsed/expanded CONTENT still flips at
+   animation start (rail boxes appear while shrinking, expanded
+   content while growing) — no FLIP/crossfade, by design. Rapid
+   re-toggles retarget the running transition from its current width. */
+body.sidebar-animating #sidebar {
+  transition:
+    width 220ms ease,
+    flex-basis 220ms ease;
+}
+
+body.sidebar-collapsed #sidebar-resizer {
+  display: none;
+}
+
+body.sidebar-collapsed .brand {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+body.sidebar-collapsed .brand-mark,
+body.sidebar-collapsed .brand-name {
+  display: none;
+}
+
+body.sidebar-collapsed #sidebar-toggle {
+  margin-left: 0;
+}
+
+body.sidebar-collapsed #search {
+  display: none;
+}
+
+body.sidebar-collapsed #search-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+body.sidebar-collapsed #new-note {
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+body.sidebar-collapsed .new-note-label {
+  display: none;
+}
+
+/* Typed rail boxes: each rendered item carries its label in
+   `data-collapsed-label` (set by renderList from collapsedEntryLabels
+   over the visible entries); the ::before below shows it. The rail
+   stays 80px wide (64px inner after 8px padding each side), but the
+   boxes are intentionally 56px — narrower than the inner width,
+   centred by #note-list align-items:center with a few px slack each
+   side (64px − 56px = 8px total, 4px per side). A small label font
+   so typical labels (PDF12, DOCX1, XLSX123) fit within 56px (minus
+   borders) without clipping or horizontal overflow. */
+body.sidebar-collapsed #note-list {
+  align-items: center;
+  gap: 6px;
+}
+
+body.sidebar-collapsed .note-item {
+  width: 56px;
+  height: 40px;
+  flex: 0 0 40px;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+body.sidebar-collapsed .note-item::before {
+  content: attr(data-collapsed-label);
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+body.sidebar-collapsed .note-item:hover {
+  background: var(--hover);
+}
+
+body.sidebar-collapsed .note-item.active {
+  background: var(--active);
+  border-color: var(--accent);
+}
+
+/* Pinned state lives in .note-meta in expanded cards; when collapsed
+   that is hidden, so keep it visible as a red label/border (same red
+   as .pinned-icon) rather than letting it vanish silently. */
+body.sidebar-collapsed .note-item.pinned {
+  border-color: #d32f2f;
+}
+
+body.sidebar-collapsed .note-item.pinned::before {
+  color: #d32f2f;
+}
+
+body.sidebar-collapsed .note-title,
+body.sidebar-collapsed .note-snippet,
+body.sidebar-collapsed .note-meta {
+  display: none;
+}
+
+body.sidebar-collapsed .list-empty {
+  display: none;
+}
+
+/* Settings body hidden in the rail; details.open is preserved in the
+   DOM so re-expanding restores it (the gear click handler expands
+   the sidebar and opens the panel instead of toggling invisibly). */
+body.sidebar-collapsed #settings-panel .settings-body {
+  display: none;
+}
+
+body.sidebar-collapsed #settings-panel summary {
+  text-align: center;
+  padding-inline: 0;
 }
 
 #settings-panel {
@@ -474,7 +703,40 @@ body.resizing-sidebar * {
   }
 }
 
+/* JS/WAAPI height fallback (WKWebView/macOS): main.ts adds
+   `settings-js-height-fallback` to the panel ONLY when
+   `interpolate-size: allow-keywords` is unsupported (see the support
+   check there) — Chromium/WebView2 never gets the class, so the CSS
+   height transition above is untouched there. In fallback mode JS
+   animates `.settings-body`'s height both ways (keeping `open` set
+   until a close finishes), so the pseudo-element transition and the
+   open-only fade/slide keyframes must not also run: on an engine
+   without keyword interpolation they would snap, and where the
+   keyframes apply they would double-animate on top of the JS. */
+#settings-panel.settings-js-height-fallback::details-content {
+  transition: none;
+}
+
+#settings-panel.settings-js-height-fallback[open] .settings-body {
+  animation: none;
+}
+
+/* Fallback closes keep `open` set until the height animation ends
+   (otherwise native details hides the content instantly), which would
+   leave the gear rotated for the whole collapse. The closing class
+   (set from the toggle intent in main.ts) un-rotates it immediately,
+   concurrently with the height animation like the native path. */
+#settings-panel.settings-js-height-fallback.settings-js-closing summary .settings-gear {
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* Sidebar toggle lands instantly; main.ts also skips adding the
+     animating class under reduced motion (belt and braces). */
+  body.sidebar-animating #sidebar {
+    transition: none;
+  }
+
   .settings-gear {
     transition: none;
   }
@@ -566,6 +828,27 @@ body.resizing-sidebar * {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.editor-font-size-setting {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.editor-font-size-row {
+  align-items: center;
+}
+
+.editor-font-size-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+#editor-font-size-value {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .accent-swatches {
@@ -719,12 +1002,16 @@ body.resizing-sidebar * {
    without this, hidden=true would not hide these. */
 #conflict-banner[hidden],
 #note-pane[hidden],
-#empty-state[hidden] {
+#empty-state[hidden],
+#unsupported-state[hidden] {
   display: none;
 }
 
-/* Empty state: shown whenever no note is open (see syncEmptyState). */
-#empty-state {
+/* Empty state: shown whenever no note is open (see syncEmptyState).
+   The unsupported-file pane shares this presentation; visibility is
+   owned by syncNotePaneVisibility(). */
+#empty-state,
+#unsupported-state {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -736,14 +1023,16 @@ body.resizing-sidebar * {
   text-align: center;
 }
 
-#empty-state-title {
+#empty-state-title,
+#unsupported-state-title {
   margin: 0;
   font-size: 20px;
   font-weight: 700;
   color: var(--text);
 }
 
-#empty-state-message {
+#empty-state-message,
+#unsupported-state-message {
   margin: 0;
   max-width: 420px;
   line-height: 1.5;
@@ -821,7 +1110,7 @@ body.resizing-sidebar * {
 
 #editor .cm-editor {
   outline: none;
-  font-size: 15px;
+  font-size: var(--editor-font-size);
 }
 
 #editor .cm-scroller {
@@ -839,10 +1128,10 @@ body.resizing-sidebar * {
   min-width: 10px;
   padding: 0 1px 0 2px;
   font-size: 11px;
-  /* 24px = editor font-size (15px) x scroller line-height (1.6): the
-     smaller glyphs keep a full-height line box so each number stays
-     aligned with its editor line. */
-  line-height: 24px;
+  /* Editor font-size x scroller line-height (1.6) — e.g. 24px at the
+     default 15px: the smaller glyphs keep a full-height line box so
+     each number stays aligned with its editor line at any font size. */
+  line-height: calc(var(--editor-font-size) * 1.6);
 }
 
 #editor .cm-lineNumbers .cm-activeLineGutter {
@@ -850,12 +1139,35 @@ body.resizing-sidebar * {
   color: color-mix(in srgb, var(--text-muted) 85%, transparent);
 }
 
+/* Fold markers (- expanded / + folded): baseline-strut alignment, mirroring the
+   line-number gutter above — no flex centering. The gutter element
+   gets the editor's full line height (editor font-size x 1.6, the
+   same strut as the line numbers and editor lines), and the marker
+   span is a baseline-aligned inline box with that same line-height,
+   so the glyph baseline sits on the text/number baseline instead of
+   the em box being centered in the row. Glyphs are 1.5x the editor
+   font so their ink reads at digit size (their em box is mostly
+   empty space at 1em); the spacer marker shares these rules, so the
+   gutter width scales with the font too. Horizontal centering is via
+   text-align (the gutter width is spacer-driven). Accent-colored in
+   every theme. */
+#editor .cm-foldGutter .cm-gutterElement {
+  line-height: calc(var(--editor-font-size) * 1.6);
+  text-align: center;
+}
+
+#editor .cm-foldGutter span {
+  color: var(--accent);
+  font-size: calc(var(--editor-font-size) * 1.5);
+  line-height: calc(var(--editor-font-size) * 1.6);
+}
+
 #preview {
   height: 100%;
   overflow-y: auto;
   padding: 18px 28px 40px;
   line-height: 1.65;
-  font-size: 15px;
+  font-size: var(--editor-font-size);
 }
 
 /* Side-by-side preview: editor and rendered preview share the pane
@@ -1036,6 +1348,53 @@ body.resizing-pdf * {
   line-height: 1.25;
 }
 
+/* Preview heading folds (top-level headings only — marked emits a
+   flat block sequence, and fold toggles are inserted only on direct
+   children of #preview; nested headings keep their normal inline
+   flow). The heading is a flex row so the toggle sits in a fixed
+   gutter column and its glyph baseline aligns with the heading
+   text baseline at every level/size; the text wrapper takes the
+   remaining column so long headings wrap inside it. */
+#preview > h1,
+#preview > h2,
+#preview > h3,
+#preview > h4,
+#preview > h5,
+#preview > h6 {
+  display: flex;
+  align-items: baseline;
+}
+
+#preview .preview-heading-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#preview .preview-fold-toggle {
+  flex: 0 0 calc(var(--editor-font-size) * 1.8);
+  margin-right: calc(var(--editor-font-size) * 0.4);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: center;
+  color: var(--accent);
+  font-size: calc(var(--editor-font-size) * 1.5);
+  line-height: calc(var(--editor-font-size) * 1.6);
+}
+
+#preview .preview-fold-toggle:hover {
+  color: var(--accent-hover);
+}
+
+#preview .preview-fold-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+#preview .preview-fold-hidden {
+  display: none !important;
+}
+
 #preview code {
   background: var(--hover);
   padding: 1px 5px;
@@ -1064,6 +1423,12 @@ body.resizing-pdf * {
 
 #preview a {
   color: var(--accent);
+}
+
+/* Rendered GFM task checkboxes are clickable toggles back to the
+   source (see handlePreviewCheckboxClick in main.ts). */
+#preview li input[type="checkbox"] {
+  cursor: pointer;
 }
 
 #preview table {

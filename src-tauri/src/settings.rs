@@ -10,6 +10,12 @@ pub const DEFAULT_ACCENT_THEME: &str = "yellow";
 
 pub const ALLOWED_ACCENT_THEMES: [&str; 6] = ["yellow", "blue", "green", "purple", "rose", "teal"];
 
+pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 15;
+
+pub const MIN_EDITOR_FONT_SIZE: u32 = 10;
+
+pub const MAX_EDITOR_FONT_SIZE: u32 = 20;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -20,6 +26,12 @@ pub struct Settings {
     pub sidebar_width: Option<u32>,
     #[serde(default = "default_accent_theme")]
     pub accent_theme: String,
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u32,
 }
 
 fn default_true() -> bool {
@@ -28,6 +40,10 @@ fn default_true() -> bool {
 
 fn default_accent_theme() -> String {
     DEFAULT_ACCENT_THEME.to_string()
+}
+
+fn default_editor_font_size() -> u32 {
+    DEFAULT_EDITOR_FONT_SIZE
 }
 
 /// Trim + lowercase `input`; return it if it is in the allowlist,
@@ -64,6 +80,19 @@ pub fn resolve_accent_theme(settings: &Settings) -> String {
     normalize_accent_theme(&settings.accent_theme)
 }
 
+/// Clamp `input` into the allowed editor font-size range
+/// ([`MIN_EDITOR_FONT_SIZE`]..=[`MAX_EDITOR_FONT_SIZE`], px).
+pub fn normalize_editor_font_size(input: u32) -> u32 {
+    input.clamp(MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE)
+}
+
+/// Resolve the effective editor font size from persisted settings,
+/// mirroring [`resolve_accent_theme`]: a hand-edited out-of-range
+/// value resolves (clamped) instead of propagating.
+pub fn resolve_editor_font_size(settings: &Settings) -> u32 {
+    normalize_editor_font_size(settings.editor_font_size)
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -71,6 +100,9 @@ impl Default for Settings {
             autostart: true,
             sidebar_width: None,
             accent_theme: default_accent_theme(),
+            always_on_top: false,
+            sidebar_collapsed: false,
+            editor_font_size: default_editor_font_size(),
         }
     }
 }
@@ -82,6 +114,9 @@ pub struct ResolvedSettings {
     pub autostart: bool,
     pub sidebar_width: Option<u32>,
     pub accent_theme: String,
+    pub always_on_top: bool,
+    pub sidebar_collapsed: bool,
+    pub editor_font_size: u32,
 }
 
 pub fn home_dir() -> Option<PathBuf> {
@@ -140,6 +175,8 @@ mod tests {
         let s = Settings::default();
         assert!(s.autostart);
         assert!(s.vault_path.is_none());
+        assert!(!s.always_on_top, "always-on-top defaults to off");
+        assert!(!s.sidebar_collapsed, "sidebar defaults to expanded");
     }
 
     #[test]
@@ -157,22 +194,40 @@ mod tests {
             autostart: false,
             sidebar_width: Some(320),
             accent_theme: "blue".into(),
+            always_on_top: true,
+            sidebar_collapsed: true,
+            editor_font_size: 18,
         };
         save_settings(&path, &settings).unwrap();
-        // Serialized under the exact snake_case key.
+        // Serialized under the exact snake_case keys.
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"accent_theme\""), "saved JSON: {raw}");
+        assert!(raw.contains("\"always_on_top\": true"), "saved JSON: {raw}");
+        assert!(
+            raw.contains("\"sidebar_collapsed\": true"),
+            "saved JSON: {raw}"
+        );
+        assert!(
+            raw.contains("\"editor_font_size\": 18"),
+            "saved JSON: {raw}"
+        );
         let loaded = load_settings(&path);
         assert_eq!(loaded.vault_path.as_deref(), Some("C:\\vaults\\mine"));
         assert!(!loaded.autostart);
         assert_eq!(loaded.sidebar_width, Some(320));
         assert_eq!(loaded.accent_theme, "blue");
+        assert!(loaded.always_on_top);
+        assert!(loaded.sidebar_collapsed);
+        assert_eq!(loaded.editor_font_size, 18);
 
         fs::write(&path, "not json").unwrap();
         let fallback = load_settings(&path);
         assert!(fallback.autostart);
         assert!(fallback.vault_path.is_none());
         assert_eq!(fallback.accent_theme, "yellow");
+        assert!(!fallback.always_on_top);
+        assert!(!fallback.sidebar_collapsed);
+        assert_eq!(fallback.editor_font_size, 15);
     }
 
     #[test]
@@ -204,6 +259,149 @@ mod tests {
         assert_eq!(resolve_accent_theme(&loaded), "yellow");
         assert!(!loaded.autostart);
         assert_eq!(loaded.sidebar_width, Some(280));
+    }
+
+    #[test]
+    fn old_json_without_always_on_top_loads_as_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // Shape written before the always_on_top field existed.
+        fs::write(
+            &path,
+            r#"{"vault_path":null,"autostart":false,"sidebar_width":280,"accent_theme":"blue"}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(&path);
+        assert!(!loaded.always_on_top);
+        assert_eq!(loaded.accent_theme, "blue");
+        assert!(!loaded.autostart);
+        assert_eq!(loaded.sidebar_width, Some(280));
+    }
+
+    #[test]
+    fn roundtrip_always_on_top_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            always_on_top: true,
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"always_on_top\": true"), "saved JSON: {raw}");
+        assert!(load_settings(&path).always_on_top);
+    }
+
+    #[test]
+    fn old_json_without_sidebar_collapsed_loads_as_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // Shape written before the sidebar_collapsed field existed.
+        fs::write(
+            &path,
+            r#"{"vault_path":null,"autostart":false,"sidebar_width":280,"accent_theme":"blue","always_on_top":true}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(&path);
+        assert!(!loaded.sidebar_collapsed);
+        assert!(loaded.always_on_top);
+        assert_eq!(loaded.accent_theme, "blue");
+        assert!(!loaded.autostart);
+        assert_eq!(loaded.sidebar_width, Some(280));
+    }
+
+    #[test]
+    fn roundtrip_sidebar_collapsed_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            sidebar_collapsed: true,
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"sidebar_collapsed\": true"),
+            "saved JSON: {raw}"
+        );
+        assert!(load_settings(&path).sidebar_collapsed);
+    }
+
+    #[test]
+    fn default_editor_font_size_is_15() {
+        assert_eq!(Settings::default().editor_font_size, 15);
+        assert_eq!(DEFAULT_EDITOR_FONT_SIZE, 15);
+        assert_eq!(default_editor_font_size(), DEFAULT_EDITOR_FONT_SIZE);
+    }
+
+    #[test]
+    fn roundtrip_editor_font_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = Settings {
+            editor_font_size: 18,
+            ..Settings::default()
+        };
+        save_settings(&path, &settings).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains("\"editor_font_size\": 18"),
+            "saved JSON: {raw}"
+        );
+        let loaded = load_settings(&path);
+        assert_eq!(loaded.editor_font_size, 18);
+        assert_eq!(resolve_editor_font_size(&loaded), 18);
+    }
+
+    #[test]
+    fn old_json_without_editor_font_size_loads_as_15() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // Shape written before the editor_font_size field existed.
+        fs::write(
+            &path,
+            r#"{"vault_path":null,"autostart":false,"sidebar_width":280,"accent_theme":"blue","always_on_top":true,"sidebar_collapsed":true}"#,
+        )
+        .unwrap();
+        let loaded = load_settings(&path);
+        assert_eq!(loaded.editor_font_size, 15);
+        assert_eq!(resolve_editor_font_size(&loaded), 15);
+    }
+
+    #[test]
+    fn out_of_range_editor_font_size_resolves_clamped() {
+        for (hand_edited, expected) in [(0, 10), (5, 10), (99, 20)] {
+            let settings = Settings {
+                editor_font_size: hand_edited,
+                ..Settings::default()
+            };
+            assert_eq!(
+                resolve_editor_font_size(&settings),
+                expected,
+                "input {hand_edited}"
+            );
+        }
+        // Hand-edited out-of-range values on disk also resolve clamped.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for (hand_edited, expected) in [(0, 10), (5, 10), (99, 20)] {
+            fs::write(&path, format!(r#"{{"editor_font_size":{hand_edited}}}"#)).unwrap();
+            let loaded = load_settings(&path);
+            assert_eq!(
+                resolve_editor_font_size(&loaded),
+                expected,
+                "input {hand_edited}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_font_size_normalization_boundaries_unchanged() {
+        assert_eq!(normalize_editor_font_size(10), 10);
+        assert_eq!(normalize_editor_font_size(15), 15);
+        assert_eq!(normalize_editor_font_size(20), 20);
+        assert_eq!(MIN_EDITOR_FONT_SIZE, 10);
+        assert_eq!(MAX_EDITOR_FONT_SIZE, 20);
     }
 
     #[test]
@@ -250,6 +448,8 @@ mod tests {
         let loaded = load_settings(&dir.path().join("absent.json"));
         assert!(loaded.autostart);
         assert_eq!(loaded.accent_theme, "yellow");
+        assert!(!loaded.always_on_top);
+        assert!(!loaded.sidebar_collapsed);
     }
 
     #[test]
@@ -261,6 +461,9 @@ mod tests {
             autostart: true,
             sidebar_width: None,
             accent_theme: "yellow".into(),
+            always_on_top: false,
+            sidebar_collapsed: false,
+            editor_font_size: 15,
         };
         let resolved = resolve_vault(&settings);
         assert_eq!(resolved, custom);

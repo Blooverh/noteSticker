@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notes as plain Markdown files in `~/Documents/NoteSticker/` (one `.md`
   per note, no frontmatter), with a single-window UI: search, pinned
   notes, raw-Markdown CodeMirror editor, debounced atomic autosave,
-  rendered-preview toggle, per-note Export-as-`.md`, reveal-in-file-manager,
+  rendered-preview toggle, reveal-in-file-manager,
   pin/always-on-top window controls, and external-edit reload/conflict
   handling via a filesystem watcher.
 - App color choice in Settings: pick Yellow (default), Blue, Green,
@@ -27,6 +27,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Empty-state welcome in the main pane when no note is open (new vault,
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
+- Collapsible persisted sidebar: an 80px rail (magnifier search icon,
+  boxed `+`, typed `MD1`/`PDF2`/`CSV1`/`DIR1` labels, gear that expands
+  to Settings) with a `«`/`»` toggle, a scoped toggle animation that
+  respects reduced motion, and the collapsed/expanded state persisted
+  across restarts.
+- Recursive all-files vault listing with per-directory NoteSticker
+  vault windows: the vault is listed recursively (relative path, kind,
+  and extension per entry; hidden files and symlinks skipped), notes in
+  subdirectories are opened by relative path (rename in place), each
+  window watches its directory tree recursively, and clicking a
+  directory opens a new vault window for it (`open_vault_window`
+  dedupes/focuses an already-open directory, subwindows are destroyed
+  on close while the main window hides to the tray, and sidecar
+  metadata is scoped per window — with a single shared `last_opened`
+  slot as a known limitation). Click routing: notes open in the
+  editor, PDFs in the PDF pane, directories in a new vault window, and
+  other files in a "cannot open these files" pane.
+- Editor command `Ctrl/Cmd+L`: selects the current line, or toggles
+  the GFM task checkbox when the cursor is on a checkbox line.
+- Clickable preview task checkboxes: toggling a checkbox in the
+  rendered preview writes the change back to the Markdown source.
+- Preview heading folds: `+/-` toggles collapse preview sections at
+  headings, with `+/-` fold glyphs in the editor.
+- Editor font-size setting: a persisted 10–20px slider setting with
+  live preview (rolled back if saving fails), applied to both the
+  editor and the preview.
+- Persisted always-on-top setting: toggled from the header button or
+  the Settings toggle, kept in sync, and restored at startup.
+
+### Fixed
+
+- Autosave no longer raises false conflicts from its own writes: an
+  own-write echo discriminator stops the app's own saves from appearing
+  as external conflicts while typing (previously `Ctrl/Cmd+S` and
+  autosave could be silently blocked). Pressing `Ctrl+S` during a
+  genuine conflict now prompts to resolve the conflict first.
+- macOS settings-panel animation on WebKit: the settings panel now
+  animates on WKWebView, with a WAAPI fallback where
+  `interpolate-size` is unsupported.
+
+### Changed
+
+- Expanded project scope: NoteSticker is primarily the author's own
+  personal, Obsidian-style app — plain `.md` notes in the vault,
+  tailored to the author's own needs and workflow rather than built
+  as a generic product for other developers. It is expanding beyond
+  notes within that personal workspace: already shipped, the
+  session-only PDF viewer (released in 1.1.0); recorded as planned
+  roadmap items, not yet implemented, a terminal multiplexer and a
+  CSV viewer.
+- Conflict banner buttons renamed to "Save Current" and
+  "Discard Current & Load Disk Version" to say what each action does.
+- Sidebar minimum width raised from 180px to 200px.
+- Note titles are now filename stems.
+- Settings vault path shows only the parent and current folder names,
+  with the full path in the tooltip.
+- A red pin icon replaces the "Pinned" text badge on pinned notes.
+
+### Removed
+
+- Removed the per-note Export-as-`.md` button, its save dialog flow, and the backend `export_note` command. Notes remain plain `.md` files in the vault and can still be copied/moved manually; importing a `.md` into the vault is unaffected.
 
 ## [1.1.0] - 2026-12-20
 

@@ -3,7 +3,10 @@
 //! Invariants:
 //! - File content is exactly what the user typed (no frontmatter).
 //! - Writes are atomic (temp file in same dir + fsync + rename).
-//! - Filenames are strictly validated (single component, `.md`, no traversal).
+//! - Filenames are strictly validated (single component, `.md`, no traversal);
+//!   existing notes are addressed by validated vault-relative paths so notes
+//!   in subdirectories work like root notes. New-note naming stays
+//!   single-component.
 //! - Pinned/last-opened metadata lives in the app-data sidecar `metadata.json`,
 //!   never inside the `.md` files.
 
@@ -34,7 +37,17 @@ pub struct Metadata {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSummary {
+    /// Basename (final path component) for all entries.
     pub filename: String,
+    /// Vault-relative path with forward slashes, e.g. `Projects/idea.md`
+    /// or `Projects` for a directory.
+    pub relative_path: String,
+    /// One of `"note"` (.md), `"pdf"` (.pdf), `"file"` (any other file),
+    /// or `"directory"`.
+    pub kind: String,
+    /// Lowercase extension without a dot (e.g. `"md"`, `"pdf"`, `"csv"`,
+    /// `"gz"` for `a.tar.gz`); `""` for directories and extensionless files.
+    pub extension: String,
     pub title: String,
     pub snippet: String,
     /// Unix seconds.
@@ -86,9 +99,81 @@ pub fn validate_filename(name: &str) -> Result<String, String> {
     }
 }
 
+/// Shared component-safety validation for vault-relative paths.
+///
+/// Accepts `/` or `\` separators and returns the canonical forward-slash
+/// joined path. Rejects empty/whitespace-only paths, absolute paths
+/// (leading `/` or `\`, or a drive prefix such as `C:`), and any component
+/// that is empty, `.`, `..`, hidden (starts with `.`), whitespace-only, or
+/// contains NUL. When `require_md` is set the final component must also be
+/// a valid `.md` name (same stem/extension rules as [`validate_filename`]).
+fn validate_relative_path(path: &str, require_md: bool) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("path is empty".into());
+    }
+    if trimmed.contains('\0') {
+        return Err("path must not contain NUL".into());
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err("path must be relative".into());
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return Err("path must be relative".into());
+    }
+    let components: Vec<&str> = trimmed.split(|c| c == '/' || c == '\\').collect();
+    for component in &components {
+        if component.is_empty() || component.trim().is_empty() {
+            return Err("path contains an empty component".into());
+        }
+        if *component == "." || *component == ".." {
+            return Err("path must not contain . or .. components".into());
+        }
+        if component.starts_with('.') {
+            return Err("path must not contain hidden components".into());
+        }
+        if component.contains('\0') {
+            return Err("path must not contain NUL".into());
+        }
+    }
+    if require_md {
+        let final_component = components
+            .last()
+            .copied()
+            .ok_or_else(|| "path is empty".to_string())?;
+        // Reuse the single-component rules: non-empty (non-whitespace)
+        // stem and a `.md` extension (case-insensitive).
+        validate_filename(final_component)?;
+    }
+    Ok(components.join("/"))
+}
+
+/// Validate a vault-relative `.md` note path (subdirectories allowed) and
+/// return the canonical forward-slash joined path.
+pub fn validate_relative_note_path(path: &str) -> Result<String, String> {
+    validate_relative_path(path, true)
+}
+
+/// Validate a vault-relative entry path (any file, or a directory name)
+/// and return the canonical forward-slash joined path.
+pub fn validate_relative_entry_path(path: &str) -> Result<String, String> {
+    validate_relative_path(path, false)
+}
+
+/// Join an already-validated canonical relative path onto the vault,
+/// component by component.
+fn entry_path(vault: &Path, relative: &str) -> PathBuf {
+    let mut path = vault.to_path_buf();
+    for component in relative.split('/').filter(|c| !c.is_empty()) {
+        path.push(component);
+    }
+    path
+}
+
 fn note_path(vault: &Path, filename: &str) -> Result<PathBuf, String> {
-    let safe = validate_filename(filename)?;
-    Ok(vault.join(safe))
+    let safe = validate_relative_note_path(filename)?;
+    Ok(entry_path(vault, &safe))
 }
 
 /// Atomic write: temp file in the same directory, fsync, then rename over.
@@ -122,22 +207,10 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
-pub fn derive_title(content: &str, filename: &str) -> String {
-    for raw in content.lines() {
-        let line = raw.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let heading = line.trim_start_matches('#').trim();
-        let title: String = heading.chars().take(80).collect();
-        return if heading.len() > 80 {
-            format!("{title}…")
-        } else if title.is_empty() {
-            "Untitled".to_string()
-        } else {
-            title
-        };
-    }
+/// Title is always the filename stem (filename without its final `.md`
+/// extension), or `"Untitled"` if the stem is empty/missing. Content is
+/// ignored for title purposes.
+pub fn derive_title(_content: &str, filename: &str) -> String {
     Path::new(filename)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -162,45 +235,107 @@ pub fn derive_snippet(content: &str) -> String {
 pub fn list_notes(vault: &Path, metadata: &Metadata) -> Result<Vec<NoteSummary>, String> {
     fs::create_dir_all(vault).map_err(|e| format!("create vault {}: {e}", vault.display()))?;
     let mut summaries = Vec::new();
-    let entries =
-        fs::read_dir(vault).map_err(|e| format!("read vault {}: {e}", vault.display()))?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_md = path
-            .extension()
-            .map(|e| e.to_string_lossy().eq_ignore_ascii_case("md"))
-            .unwrap_or(false);
-        if !is_md {
-            continue;
-        }
-        let filename = match path.file_name() {
-            Some(n) => n.to_string_lossy().into_owned(),
-            None => continue,
+    // Stack of directories to visit: (absolute path, vault-relative path).
+    // The vault root itself is visited with an empty relative path and is
+    // never emitted as an entry. A read error at the root is fatal (as
+    // before); an unreadable subdirectory skips only that subtree.
+    let mut stack: Vec<(PathBuf, String)> = vec![(vault.to_path_buf(), String::new())];
+    while let Some((dir_path, dir_relative)) = stack.pop() {
+        let entries = match fs::read_dir(&dir_path) {
+            Ok(entries) => entries,
+            Err(e) if dir_relative.is_empty() => {
+                return Err(format!("read vault {}: {e}", vault.display()));
+            }
+            Err(_) => continue,
         };
-        // Skip our own in-flight atomic-write temp files.
-        if filename.starts_with('.') {
-            continue;
+        let mut subdirs: Vec<(PathBuf, String)> = Vec::new();
+        for entry in entries.flatten() {
+            // `file_type` does not follow symlinks; symlinks are skipped
+            // entirely (neither emitted nor descended into).
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let filename = entry.file_name().to_string_lossy().into_owned();
+            // Skip hidden entries: dotfiles, `.git`, `.obsidian`, and our
+            // own in-flight atomic-write temp files. Hidden directories
+            // are not descended into, so no visited component is hidden.
+            if filename.starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            let relative_path = if dir_relative.is_empty() {
+                filename.clone()
+            } else {
+                format!("{dir_relative}/{filename}")
+            };
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
+            if file_type.is_dir() {
+                summaries.push(NoteSummary {
+                    title: derive_title("", &filename),
+                    snippet: dir_relative.clone(),
+                    pinned: false,
+                    filename,
+                    relative_path: relative_path.clone(),
+                    kind: "directory".to_string(),
+                    extension: String::new(),
+                    modified,
+                });
+                subdirs.push((path, relative_path));
+            } else if file_type.is_file() {
+                let extension = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                let kind = match extension.as_str() {
+                    "md" => "note",
+                    "pdf" => "pdf",
+                    _ => "file",
+                };
+                let (title, snippet, pinned) = if kind == "note" {
+                    let content = fs::read(&path)
+                        .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        .unwrap_or_default();
+                    let pinned = metadata
+                        .notes
+                        .get(&relative_path)
+                        .map(|m| m.pinned)
+                        .unwrap_or(false);
+                    (
+                        derive_title(&content, &filename),
+                        derive_snippet(&content),
+                        pinned,
+                    )
+                } else {
+                    (derive_title("", &filename), dir_relative.clone(), false)
+                };
+                summaries.push(NoteSummary {
+                    title,
+                    snippet,
+                    pinned,
+                    filename,
+                    relative_path,
+                    kind: kind.to_string(),
+                    extension,
+                    modified,
+                });
+            }
+            // Other entry types (sockets, fifos, ...) are not regular
+            // files or directories and are skipped.
         }
-        let content = fs::read(&path)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let modified = entry
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
-        summaries.push(NoteSummary {
-            title: derive_title(&content, &filename),
-            snippet: derive_snippet(&content),
-            pinned: metadata
-                .notes
-                .get(&filename)
-                .map(|m| m.pinned)
-                .unwrap_or(false),
-            filename,
-            modified,
-        });
+        // Push subdirectories in reverse so traversal follows the order
+        // in which entries were encountered.
+        for subdir in subdirs.into_iter().rev() {
+            stack.push(subdir);
+        }
     }
     Ok(summaries)
 }
@@ -357,27 +492,27 @@ pub fn delete_note(vault: &Path, filename: &str) -> Result<(), String> {
 }
 
 pub fn rename_note(vault: &Path, old: &str, new: &str) -> Result<String, String> {
-    let old_safe = validate_filename(old)?;
+    let old_safe = validate_relative_note_path(old)?;
     let new_safe = validate_filename(new)?;
-    if old_safe == new_safe {
-        return Ok(new_safe);
+    // The destination stays in the same directory as the old note; for a
+    // root-level note this is just the new basename.
+    let new_relative = match old_safe.rfind('/') {
+        Some(idx) => format!("{}/{new_safe}", &old_safe[..idx]),
+        None => new_safe,
+    };
+    if old_safe == new_relative {
+        return Ok(new_relative);
     }
-    let old_path = vault.join(&old_safe);
-    let new_path = vault.join(&new_safe);
+    let old_path = entry_path(vault, &old_safe);
+    let new_path = entry_path(vault, &new_relative);
     if !old_path.exists() {
         return Err(format!("note not found: {old_safe}"));
     }
     if new_path.exists() {
-        return Err(format!("a note named {new_safe} already exists"));
+        return Err(format!("a note named {new_relative} already exists"));
     }
     fs::rename(&old_path, &new_path).map_err(|e| format!("rename note: {e}"))?;
-    Ok(new_safe)
-}
-
-/// Copy a note's content to a user-chosen destination (Export).
-pub fn export_note(vault: &Path, filename: &str, dest: &Path) -> Result<(), String> {
-    let content = read_note(vault, filename)?;
-    fs::write(dest, content).map_err(|e| format!("write export {}: {e}", dest.display()))
+    Ok(new_relative)
 }
 
 #[cfg(test)]
@@ -413,21 +548,26 @@ mod tests {
 
         let notes = list_notes(dir.path(), &Metadata::default()).unwrap();
         assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].title, "Shopping");
+        // Title is always the filename stem, never the "# Shopping" heading.
+        assert_eq!(notes[0].title, name.strip_suffix(".md").unwrap());
         assert_eq!(notes[0].snippet, "milk");
     }
 
     #[test]
-    fn title_falls_back_to_first_line_then_filename() {
-        assert_eq!(derive_title("plain title\nbody", "x.md"), "plain title");
+    fn title_is_always_filename_stem_ignoring_content() {
+        // Plain first line.
+        assert_eq!(derive_title("plain title\nbody", "x.md"), "x");
+        // Empty content.
         assert_eq!(
             derive_title("", "2026-01-01-120000.md"),
             "2026-01-01-120000"
         );
-        assert_eq!(
-            derive_title("\n\n## Deep heading\n", "x.md"),
-            "Deep heading"
-        );
+        // Deep heading after blank lines.
+        assert_eq!(derive_title("\n\n## Deep heading\n", "x.md"), "x");
+        // Heading content is ignored: the stem wins.
+        assert_eq!(derive_title("# Heading", "plain.md"), "plain");
+        // Missing stem falls back to "Untitled".
+        assert_eq!(derive_title("# Heading", ""), "Untitled");
     }
 
     #[test]
@@ -458,17 +598,6 @@ mod tests {
             .collect();
         assert_eq!(names, vec![name.clone()]);
         assert_eq!(read_note(dir.path(), &name).unwrap(), "version 4");
-    }
-
-    #[test]
-    fn export_copies_exact_content() {
-        let dir = temp_vault();
-        let name = create_note(dir.path()).unwrap();
-        write_note(dir.path(), &name, "# Exact\ncontent kept").unwrap();
-        let dest_dir = temp_vault();
-        let dest = dest_dir.path().join("exported.md");
-        export_note(dir.path(), &name, &dest).unwrap();
-        assert_eq!(fs::read_to_string(&dest).unwrap(), "# Exact\ncontent kept");
     }
 
     #[test]
@@ -676,5 +805,290 @@ mod tests {
 
         fs::write(&path, "{not json").unwrap();
         assert_eq!(load_metadata(&path).last_opened, None);
+    }
+
+    #[test]
+    fn validate_relative_note_path_accepts_and_rejects() {
+        assert_eq!(validate_relative_note_path("a/b.md").unwrap(), "a/b.md");
+        assert_eq!(validate_relative_note_path("note.md").unwrap(), "note.md");
+        assert_eq!(validate_relative_note_path("a\\b.md").unwrap(), "a/b.md");
+        assert_eq!(
+            validate_relative_note_path("Projects/My note.MD").unwrap(),
+            "Projects/My note.MD"
+        );
+        for bad in [
+            "../evil.md",
+            "a/../../evil.md",
+            "/abs.md",
+            "\\abs.md",
+            "C:\\evil.md",
+            "C:/evil.md",
+            "C:evil.md",
+            "a//b.md",
+            ".hidden/note.md",
+            "a/note.txt",
+            "a/.md",
+            "",
+            "   ",
+            "a/b.md/",
+            "./note.md",
+            "a/./b.md",
+            "a/../b.md",
+            "a/.hidden.md",
+            ".md",
+            "a\\..\\evil.md",
+        ] {
+            assert!(
+                validate_relative_note_path(bad).is_err(),
+                "expected rejection: {bad:?}"
+            );
+        }
+        // NUL anywhere is rejected.
+        assert!(validate_relative_note_path("a/b\u{0}.md").is_err());
+    }
+
+    #[test]
+    fn validate_relative_entry_path_accepts_and_rejects() {
+        assert_eq!(validate_relative_entry_path("a/b.pdf").unwrap(), "a/b.pdf");
+        assert_eq!(validate_relative_entry_path("dir").unwrap(), "dir");
+        assert_eq!(validate_relative_entry_path("file").unwrap(), "file");
+        assert_eq!(
+            validate_relative_entry_path("a\\b\\c.csv").unwrap(),
+            "a/b/c.csv"
+        );
+        assert_eq!(
+            validate_relative_entry_path("Projects/archive.tar.gz").unwrap(),
+            "Projects/archive.tar.gz"
+        );
+        for bad in [
+            "../evil.md",
+            "a/../../evil",
+            "/abs",
+            "\\abs",
+            "C:\\evil",
+            "C:/evil",
+            ".hidden/note.md",
+            "a/.hidden",
+            "a//b",
+            "",
+            "   ",
+            "..",
+            ".",
+            "a/b/",
+        ] {
+            assert!(
+                validate_relative_entry_path(bad).is_err(),
+                "expected rejection: {bad:?}"
+            );
+        }
+        assert!(validate_relative_entry_path("a/b\u{0}.pdf").is_err());
+    }
+
+    #[test]
+    fn recursive_listing_includes_dirs_files_and_skips_hidden() {
+        let vault_dir = temp_vault();
+        let vault = vault_dir.path();
+        fs::write(vault.join("root.md"), "# Root\n\nroot body").unwrap();
+        let projects = vault.join("Projects");
+        let nested = projects.join("Nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(projects.join("idea.md"), "# Idea\n\nidea body").unwrap();
+        fs::write(projects.join("report.pdf"), b"%PDF-fake").unwrap();
+        fs::write(projects.join("data.csv"), "a,b").unwrap();
+        fs::write(projects.join("README"), "extensionless").unwrap();
+        fs::write(projects.join("archive.tar.gz"), b"gz").unwrap();
+        fs::write(nested.join("deep.pdf"), b"%PDF-deep").unwrap();
+        fs::create_dir(vault.join("EmptyDir")).unwrap();
+        // Hidden entries (file, dir subtree, in-flight temp-style name).
+        fs::write(vault.join(".hidden.md"), "hidden").unwrap();
+        fs::create_dir_all(vault.join(".hiddenDir")).unwrap();
+        fs::write(vault.join(".hiddenDir").join("secret.md"), "secret").unwrap();
+        fs::write(projects.join(".hiddenFile.md"), "hidden").unwrap();
+        fs::write(vault.join(".root.md.tmp-1-1"), "temp").unwrap();
+
+        let mut meta = Metadata::default();
+        meta.notes.insert(
+            "Projects/idea.md".into(),
+            NoteMeta {
+                pinned: true,
+                color: None,
+            },
+        );
+        meta.notes.insert(
+            "root.md".into(),
+            NoteMeta {
+                pinned: false,
+                color: None,
+            },
+        );
+
+        let notes = list_notes(vault, &meta).unwrap();
+        let mut relative_paths: Vec<_> = notes.iter().map(|n| n.relative_path.clone()).collect();
+        relative_paths.sort();
+        assert_eq!(
+            relative_paths,
+            vec![
+                "EmptyDir",
+                "Projects",
+                "Projects/Nested",
+                "Projects/Nested/deep.pdf",
+                "Projects/README",
+                "Projects/archive.tar.gz",
+                "Projects/data.csv",
+                "Projects/idea.md",
+                "Projects/report.pdf",
+                "root.md",
+            ]
+        );
+        assert!(!relative_paths
+            .iter()
+            .any(|p| p.split('/').any(|c| c.starts_with('.'))));
+
+        let by_relative = |rel: &str| {
+            notes
+                .iter()
+                .find(|n| n.relative_path == rel)
+                .unwrap_or_else(|| panic!("missing entry {rel}"))
+        };
+
+        let root = by_relative("root.md");
+        assert_eq!(root.kind, "note");
+        assert_eq!(root.extension, "md");
+        assert_eq!(root.filename, "root.md");
+        assert_eq!(root.title, "root");
+        assert_eq!(root.snippet, "root body");
+        assert!(!root.pinned);
+
+        let idea = by_relative("Projects/idea.md");
+        assert_eq!(idea.kind, "note");
+        assert_eq!(idea.extension, "md");
+        assert_eq!(idea.filename, "idea.md");
+        assert_eq!(idea.title, "idea");
+        assert_eq!(idea.snippet, "idea body");
+        assert!(idea.pinned, "pinned lookup is by relative path");
+
+        let report = by_relative("Projects/report.pdf");
+        assert_eq!(report.kind, "pdf");
+        assert_eq!(report.extension, "pdf");
+        assert_eq!(report.filename, "report.pdf");
+        assert_eq!(report.title, "report");
+        assert_eq!(report.snippet, "Projects");
+        assert!(!report.pinned);
+
+        let csv = by_relative("Projects/data.csv");
+        assert_eq!(csv.kind, "file");
+        assert_eq!(csv.extension, "csv");
+        assert_eq!(csv.title, "data");
+        assert_eq!(csv.snippet, "Projects");
+
+        let readme = by_relative("Projects/README");
+        assert_eq!(readme.kind, "file");
+        assert_eq!(readme.extension, "");
+        assert_eq!(readme.title, "README");
+        assert_eq!(readme.snippet, "Projects");
+
+        let archive = by_relative("Projects/archive.tar.gz");
+        assert_eq!(archive.kind, "file");
+        assert_eq!(archive.extension, "gz");
+        assert_eq!(archive.filename, "archive.tar.gz");
+        assert_eq!(archive.title, "archive.tar");
+
+        let deep = by_relative("Projects/Nested/deep.pdf");
+        assert_eq!(deep.kind, "pdf");
+        assert_eq!(deep.filename, "deep.pdf");
+        assert_eq!(deep.snippet, "Projects/Nested");
+
+        let projects_entry = by_relative("Projects");
+        assert_eq!(projects_entry.kind, "directory");
+        assert_eq!(projects_entry.extension, "");
+        assert_eq!(projects_entry.filename, "Projects");
+        assert_eq!(projects_entry.title, "Projects");
+        assert_eq!(projects_entry.snippet, "");
+        assert!(!projects_entry.pinned);
+
+        let nested_entry = by_relative("Projects/Nested");
+        assert_eq!(nested_entry.kind, "directory");
+        assert_eq!(nested_entry.filename, "Nested");
+        assert_eq!(nested_entry.snippet, "Projects");
+
+        let empty = by_relative("EmptyDir");
+        assert_eq!(empty.kind, "directory");
+        assert_eq!(empty.title, "EmptyDir");
+        assert_eq!(empty.snippet, "");
+
+        // The vault root itself is never emitted.
+        assert!(notes.iter().all(|n| !n.relative_path.is_empty()));
+    }
+
+    #[test]
+    fn subdir_note_roundtrip_rename_and_delete() {
+        let vault_dir = temp_vault();
+        let vault = vault_dir.path();
+
+        // Write creates the parent directory; backslash separators work.
+        write_note(vault, "Projects\\idea.md", "# Idea\n\nv1").unwrap();
+        assert_eq!(
+            read_note(vault, "Projects/idea.md").unwrap(),
+            "# Idea\n\nv1"
+        );
+        // Atomic overwrite in place, leaving no temp files behind.
+        write_note(vault, "Projects/idea.md", "v2").unwrap();
+        assert_eq!(read_note(vault, "Projects/idea.md").unwrap(), "v2");
+        let names: Vec<_> = fs::read_dir(vault.join("Projects"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["idea.md"]);
+
+        // Rename stays in the same directory and returns the relative path.
+        let renamed = rename_note(vault, "Projects/idea.md", "Renamed.md").unwrap();
+        assert_eq!(renamed, "Projects/Renamed.md");
+        assert!(vault.join("Projects").join("Renamed.md").exists());
+        assert!(!vault.join("Renamed.md").exists());
+        assert_eq!(read_note(vault, "Projects/Renamed.md").unwrap(), "v2");
+
+        // No-op rename when the destination is the old path.
+        assert_eq!(
+            rename_note(vault, "Projects/Renamed.md", "Renamed.md").unwrap(),
+            "Projects/Renamed.md"
+        );
+
+        // Renaming onto an existing sibling is refused.
+        write_note(vault, "Projects/Other.md", "other").unwrap();
+        assert!(rename_note(vault, "Projects/Renamed.md", "Other.md").is_err());
+
+        // Missing-note errors report the relative path.
+        let err = rename_note(vault, "Projects/missing.md", "New.md").unwrap_err();
+        assert!(err.contains("Projects/missing.md"), "unexpected: {err}");
+
+        // Root rename is unchanged: basename in, basename out.
+        write_note(vault, "root.md", "root body").unwrap();
+        assert_eq!(
+            rename_note(vault, "root.md", "Root2.md").unwrap(),
+            "Root2.md"
+        );
+        assert!(vault.join("Root2.md").exists());
+
+        // Delete works through the relative path.
+        delete_note(vault, "Projects/Renamed.md").unwrap();
+        assert!(!vault.join("Projects").join("Renamed.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recursive_listing_skips_symlinks() {
+        let vault_dir = temp_vault();
+        let vault = vault_dir.path();
+        fs::write(vault.join("root.md"), "body").unwrap();
+        let outside = temp_vault();
+        fs::write(outside.path().join("outside.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("outside.md"), vault.join("linked.md"))
+            .unwrap();
+        std::os::unix::fs::symlink(outside.path(), vault.join("linked-dir")).unwrap();
+
+        let notes = list_notes(vault, &Metadata::default()).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].relative_path, "root.md");
     }
 }

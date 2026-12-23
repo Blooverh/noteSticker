@@ -1,22 +1,22 @@
 import { EditorView, basicSetup } from "codemirror";
 import { keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ask, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
 import {
+  collapsedEntryLabels,
   debounce,
-  deriveTitle,
   filterNotes,
   formatModified,
   normalizeAccentTheme,
+  normalizeEditorFontSize,
   sortNotes,
   toSafeFilename,
   wordCount,
@@ -25,6 +25,9 @@ import {
   type ResolvedSettings,
 } from "./lib/notes";
 import { renderPreview } from "./lib/preview";
+import { classifyExternalChange } from "./lib/externalChange";
+import { detectCheckbox, findTaskCheckboxes } from "./lib/lineCommand";
+import { formatVaultDisplayPath } from "./lib/vaultPath";
 import {
   downloadProgressText,
   formatUpdateAvailableText,
@@ -65,6 +68,7 @@ const conflictBanner = el<HTMLElement>("conflict-banner");
 const wordCountEl = el<HTMLElement>("word-count");
 const vaultPathEl = el<HTMLElement>("vault-path");
 const autostartToggle = el<HTMLInputElement>("autostart-toggle");
+const alwaysOnTopToggle = el<HTMLInputElement>("always-on-top-toggle");
 const checkForUpdatesBtn = el<HTMLButtonElement>("check-for-updates");
 const installUpdateBtn = el<HTMLButtonElement>("install-update");
 const updateStatusEl = el<HTMLElement>("update-status");
@@ -76,6 +80,8 @@ const emptyStateEl = el<HTMLElement>("empty-state");
 const emptyStateTitleEl = el<HTMLElement>("empty-state-title");
 const emptyStateMessageEl = el<HTMLElement>("empty-state-message");
 const emptyStateErrorEl = el<HTMLElement>("empty-state-error");
+const unsupportedStateEl = el<HTMLElement>("unsupported-state");
+const unsupportedStateMessageEl = el<HTMLElement>("unsupported-state-message");
 const emptyCreateBtn = el<HTMLButtonElement>("empty-create");
 const emptyImportBtn = el<HTMLButtonElement>("empty-import");
 const emptyPdfBtn = el<HTMLButtonElement>("empty-pdf");
@@ -93,16 +99,58 @@ const pdfStatusEl = el<HTMLElement>("pdf-status");
 const pdfScrollEl = el<HTMLElement>("pdf-scroll");
 const pdfPagesEl = el<HTMLElement>("pdf-pages");
 const sidebarResizer = el<HTMLElement>("sidebar-resizer");
+const sidebarToggleBtn = el<HTMLButtonElement>("sidebar-toggle");
+const searchToggleBtn = el<HTMLButtonElement>("search-toggle");
+const settingsPanel = el<HTMLDetailsElement>("settings-panel");
 const accentSwatches = document.querySelectorAll<HTMLButtonElement>(".accent-swatch");
+const editorFontSizeSlider = el<HTMLInputElement>("editor-font-size");
+const editorFontSizeValueEl = el<HTMLElement>("editor-font-size-value");
 
 let notes: NoteSummary[] = [];
+// Vault-RELATIVE path (forward slashes) of the open note — the unique
+// entry identity (`relativePath`), NOT merely the basename. For root
+// notes it equals the basename, so root behaviour is unchanged. Despite
+// the name, every backend invoke below receives this relative path in
+// its existing `filename`/`oldFilename` argument.
 let currentFilename: string | null = null;
+// Full absolute vault path of THIS window (from get_settings / the
+// resolved set_vault return), retained verbatim — never read back from
+// the shortened #vault-path display text. Used only to build absolute
+// paths for sidebar PDFs.
+let currentVaultPath = "";
+// Unsupported-file pane state: vault-relative path + basename of the
+// clicked `file` entry while its pane is showing. Visibility itself is
+// owned by syncNotePaneVisibility(); the note/PDF underneath stay loaded.
+let unsupportedRelativePath: string | null = null;
+let unsupportedFileName: string | null = null;
 let savedContent = "";
 type PreviewLayout = "edit" | "preview" | "split";
 let previewLayout: PreviewLayout = "edit";
 // Bumped whenever a preview render starts or the layout changes, so a
 // stale async render can detect it has been superseded and drop itself.
 let previewRenderSeq = 0;
+
+// Selector for GFM task-list checkboxes in the rendered preview, and
+// the checked state each such checkbox had when it was rendered (or
+// was last successfully toggled through the preview), keyed by DOM
+// node. The click handler compares the source against this recorded
+// state rather than `input.checked` at click time: browsers flip a
+// checkbox's `checked` as part of click activation, so the value seen
+// inside a click handler is the post-activation one, not the rendered
+// one. Recording it at render time (and updating it after a
+// successful toggle, before the debounced/full re-render replaces
+// the node) keeps rapid successive clicks on the same node valid.
+const PREVIEW_TASK_CHECKBOX_SELECTOR = 'li input[type="checkbox"]';
+const previewCheckboxChecked = new WeakMap<HTMLInputElement, boolean>();
+
+// Session-only preview heading folds, independent of the editor's
+// CodeMirror folds. Keys are deterministic across preview re-renders
+// for unchanged headings (see collectPreviewHeadings), so a folded
+// section stays folded while typing in split view; editing a
+// heading's text changes its key and it may lose its fold state.
+const previewFoldedKeys = new Set<string>();
+const PREVIEW_FOLD_TOGGLE_SELECTOR = ".preview-fold-toggle";
+const PREVIEW_FOLD_HIDDEN_CLASS = "preview-fold-hidden";
 
 // --- Session-only PDF pane state (independent of the open note; never
 // persisted, never copied to the vault). ---
@@ -141,11 +189,21 @@ let saveGeneration = 0;
 let saveInFlight: Promise<boolean> | null = null;
 
 // Sidebar width bounds mirror the backend clamp in `set_sidebar_width`.
-const SIDEBAR_MIN_WIDTH = 180;
+const SIDEBAR_MIN_WIDTH = 200;
 const SIDEBAR_MAX_WIDTH = 520;
 let sidebarWidth = 262;
+// Collapsed-rail state (persisted via `set_sidebar_collapsed`). The
+// persisted expanded width above is untouched by collapsing.
+let sidebarCollapsed = false;
 
 let persistedAccentTheme: AccentTheme = "yellow";
+let persistedEditorFontSize = 15;
+// Guards the slider's `change` handler against overlapping persists:
+// a change arriving while a persist is in flight is ignored (the
+// `input` handler has already shown it live, and the in-flight
+// completion re-applies the backend value); sequential changes after
+// completion persist normally.
+let editorFontSizePersistInFlight = false;
 
 // --- In-app updater state (manual check only; no startup auto-check). ---
 // Holds the Update announced by the last successful check, so the Install
@@ -155,12 +213,46 @@ let pendingUpdate: Update | null = null;
 let updateCheckInFlight = false;
 let updateInstallInFlight = false;
 
+/** Basename of a vault-relative path (forward slashes; backslashes tolerated). */
+function entryBasename(relativePath: string): string {
+  return relativePath.split(/[\\/]/).pop() ?? relativePath;
+}
+
+/** Basename without a trailing `.md` — the rename input shows only this stem. */
+function noteStemFromRelativePath(relativePath: string): string {
+  return entryBasename(relativePath).replace(/\.md$/i, "");
+}
+
+/** Absolute path for a vault entry: current vault (trailing separators
+ *  trimmed) + "/" + relative path. Falls back to the relative path alone
+ *  if the vault path has not been loaded yet. */
+function joinVaultRelativePath(relativePath: string): string {
+  const base = currentVaultPath.replace(/[\\/]+$/, "");
+  return base ? `${base}/${relativePath}` : relativePath;
+}
+
+/** First note-kind entry in list order (pinned-first sorted), if any. */
+function firstNoteEntry(entries: NoteSummary[]): NoteSummary | undefined {
+  return entries.find((n) => n.kind === "note");
+}
+
 function applyAccentTheme(theme: unknown): AccentTheme {
   const normalized = normalizeAccentTheme(theme);
   document.documentElement.dataset.accentTheme = normalized;
   accentSwatches.forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentTheme === normalized));
   });
+  return normalized;
+}
+
+// Single writer for the editor/preview font size: the CSS variable
+// (--editor-font-size, consumed by both the CodeMirror editor and the
+// preview), the slider position, and the value label all move together.
+function applyEditorFontSize(size: unknown): number {
+  const normalized = normalizeEditorFontSize(size);
+  document.documentElement.style.setProperty("--editor-font-size", `${normalized}px`);
+  editorFontSizeSlider.value = String(normalized);
+  editorFontSizeValueEl.textContent = `${normalized}px`;
   return normalized;
 }
 
@@ -421,8 +513,11 @@ async function loadPdfDocument(
 }
 
 // Shows the PDF pane chrome for `path` (toolbar flow: before loading;
-// commitLoadedPdf: after a successful load).
+// commitLoadedPdf: after a successful load). Presenting the pane clears
+// any unsupported-file pane showing over it; callers route the resulting
+// visibility through syncNotePaneVisibility().
 function presentPdfPane(path: string): void {
+  clearUnsupportedFile();
   pdfOpen = true;
   pdfZoomFactor = PDF_ZOOM_DEFAULT_FACTOR;
   pdfTitleEl.textContent = pdfBasename(path);
@@ -456,31 +551,27 @@ function commitLoadedPdf(loaded: LoadedPdf, path: string): void {
   schedulePdfRender.cancel();
 }
 
-async function openPdf(): Promise<void> {
-  // Dialog FIRST: cancelling must be a total no-op (no layout change,
-  // no pane churn), so nothing below runs until a file is picked.
-  let selected: string | null;
-  try {
-    selected = await pickPdfFile();
-  } catch (err) {
-    console.error("Open PDF dialog failed", err);
-    return;
-  }
-  if (!selected) return; // picker cancelled
-
-  // Committed to opening/replacing: force plain edit layout (PDF and
-  // preview/split are mutually exclusive), dispose any prior document,
-  // and show the pane immediately with its in-pane loading status.
+// Shared path-based PDF loader (toolbar flow after the dialog picks a
+// file, and sidebar PDF clicks with a vault-absolute path): force plain
+// edit layout (PDF and preview/split are mutually exclusive), dispose
+// any prior document, and show the pane immediately with its in-pane
+// loading status. Presenting clears any unsupported-file pane and, via
+// syncNotePaneVisibility(), shows the note pane — beside the open note
+// if there is one, or PDF-only if not — without closing/switching the
+// current note. On failure the pane stays open with its status error,
+// exactly as the toolbar flow has always behaved.
+async function openPdfFromPath(path: string): Promise<void> {
   setPreviewLayout("edit");
   disposePdfDocument();
-  presentPdfPane(selected);
+  presentPdfPane(path);
+  syncNotePaneVisibility();
   setPdfStatus("Loading PDF…");
 
   const seq = ++pdfRenderSeq;
   try {
-    const loaded = await loadPdfDocument(selected, seq);
+    const loaded = await loadPdfDocument(path, seq);
     if (!loaded) return; // superseded (pane closed/replaced while loading)
-    commitLoadedPdf(loaded, selected);
+    commitLoadedPdf(loaded, path);
     await renderPdfPages();
   } catch (err) {
     if (seq !== pdfRenderSeq || !pdfOpen) return;
@@ -495,6 +586,20 @@ async function openPdf(): Promise<void> {
     // Pane stays open with a working close button; the editor and the
     // note save-status are deliberately untouched.
   }
+}
+
+async function openPdf(): Promise<void> {
+  // Dialog FIRST: cancelling must be a total no-op (no layout change,
+  // no pane churn), so nothing below runs until a file is picked.
+  let selected: string | null;
+  try {
+    selected = await pickPdfFile();
+  } catch (err) {
+    console.error("Open PDF dialog failed", err);
+    return;
+  }
+  if (!selected) return; // picker cancelled
+  await openPdfFromPath(selected);
 }
 
 // Empty-state "Open PDF" card: opens a session-only PDF with no note
@@ -548,6 +653,39 @@ async function togglePdf(): Promise<void> {
   await openPdf();
 }
 
+/**
+ * Ctrl/Cmd+L (`Mod-l`) inside the editor, acting on the line containing
+ * the main selection head:
+ *
+ * - GFM task-list checkbox line: toggle only the inner character (` ` ->
+ *   `x`, `x`/`X` -> ` `) via a one-character dispatch, so undo works and
+ *   the update listener marks the note dirty/autosaves as for any edit
+ *   (during a pending conflict it likewise refuses to schedule the save).
+ *   The current selection is carried through unchanged.
+ * - Any other line: select the whole line (anchor at line start, head at
+ *   line end, newline excluded); focus stays in the editor.
+ *
+ * Repeated presses on a checkbox line toggle back and forth. Multi-line
+ * selections act on the head's line only.
+ */
+function selectLineOrToggleCheckbox(view: EditorView): boolean {
+  const { state } = view;
+  const line = state.doc.lineAt(state.selection.main.head);
+  const checkbox = detectCheckbox(line.text);
+  if (checkbox) {
+    const from = line.from + checkbox.innerOffset;
+    view.dispatch({
+      changes: { from, to: from + 1, insert: checkbox.toggledChar },
+      selection: state.selection,
+    });
+    return true;
+  }
+  view.dispatch({
+    selection: EditorSelection.range(line.from, line.to),
+  });
+  return true;
+}
+
 const editorView = new EditorView({
   parent: editorEl,
   state: EditorState.create({
@@ -556,6 +694,11 @@ const editorView = new EditorView({
       // Tab/Shift-Tab indent inside the editor instead of moving focus
       // out of it; listed first so this keymap takes precedence.
       keymap.of([indentWithTab]),
+      // Ctrl/Cmd+L: select the current line, or toggle its checkbox.
+      // Editor-scoped keymap (fires only with editor focus, never from
+      // search/settings inputs), listed before basicSetup so it takes
+      // precedence over basicSetup's bindings.
+      keymap.of([{ key: "Mod-l", run: selectLineOrToggleCheckbox }]),
       basicSetup,
       markdown(),
       EditorView.lineWrapping,
@@ -571,6 +714,59 @@ const editorView = new EditorView({
       }),
     ],
   }),
+});
+
+// Swap editor fold markers to user-requested +/- glyphs: "-"
+// when expanded (click to collapse), "+" when folded (click to
+// expand). CodeMirror renders chevrons (earlier builds of this
+// helper swapped in triangles), but the open chevron's ink sits
+// high in its em box, so optically offsetting it proved unreliable;
+// plus/minus ink is centred on the math axis (~0.25em above
+// baseline), the same alignment band that worked before, so "+/-"
+// align with the existing baseline-strut rules by construction, no
+// offset needed. The cm-fold-open/cm-fold-closed classes are kept
+// (harmless, may aid debugging); no CSS rule consumes them now.
+// CodeMirror recreates gutter markers as the viewport scrolls/edits,
+// so a MutationObserver on childList additions (attributes off, so
+// our own class changes cannot retrigger it) tags each new marker.
+// Loop safety: textContent is written only when it differs from the
+// canonical "+/-" glyph; the resulting text-node addition is
+// ignored by the callback (non-Element nodes), and class changes
+// are made only when the tag is not already correct.
+function tagEditorFoldMarker(span: Element): void {
+  const text = span.textContent;
+  const isOpen = text === "⌄" || text === "▾" || text === "-";
+  const isClosed = text === "›" || text === "▸" || text === "+";
+  if (!isOpen && !isClosed) return;
+  const canonical = isOpen ? "-" : "+";
+  if (text !== canonical) span.textContent = canonical;
+  const ownClass = isOpen ? "cm-fold-open" : "cm-fold-closed";
+  const otherClass = isOpen ? "cm-fold-closed" : "cm-fold-open";
+  if (!span.classList.contains(ownClass)) span.classList.add(ownClass);
+  if (span.classList.contains(otherClass)) span.classList.remove(otherClass);
+}
+
+function tagEditorFoldMarkersIn(root: Node): void {
+  if (!(root instanceof Element)) return;
+  if (root.matches(".cm-foldGutter span")) tagEditorFoldMarker(root);
+  root
+    .querySelectorAll(".cm-foldGutter span")
+    .forEach((span) => tagEditorFoldMarker(span));
+}
+
+editorView.dom
+  .querySelectorAll(".cm-foldGutter span")
+  .forEach((span) => tagEditorFoldMarker(span));
+// Unnamed: the observer lives as long as it observes editorView.dom
+// (the editor's lifetime), and needs no disconnect.
+new MutationObserver((mutations) => {
+  for (const mutation of mutations) {
+    mutation.addedNodes.forEach((node) => tagEditorFoldMarkersIn(node));
+  }
+}).observe(editorView.dom, {
+  childList: true,
+  subtree: true,
+  attributes: false,
 });
 
 const editorContent = () => editorView.state.doc.toString();
@@ -606,13 +802,18 @@ async function flushSave(opts: { force?: boolean } = {}): Promise<boolean> {
   }
   if (!currentFilename) return true;
   // A pending conflict owns the disk version until the user chooses:
-  // autosave, Ctrl+S, and the pre-save paths in open/create/rename/export
-  // must not preempt that choice by overwriting disk. "Keep mine" is the
+  // autosave, Ctrl+S, and the pre-save paths in open/create/rename
+  // must not preempt that choice by overwriting disk. "Save Current" is the
   // one path that clears the conflict first and then calls with force.
   // Returning false lets callers that check the result abort (no switch,
-  // no rename, no export) instead of silently keeping mine.
-  if (conflictDiskContent !== null) return false;
-  // `force` (explicit "Keep mine") writes even when editor === savedContent,
+  // no rename) instead of silently saving current over disk.
+  // The status makes the block visible rather than a silent no-op (e.g.
+  // Ctrl+S pressed during a genuine conflict).
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return false;
+  }
+  // `force` (explicit "Save Current") writes even when editor === savedContent,
   // because disk may hold the external version while savedContent already
   // equals the editor (e.g. an autosave flushed just before detection).
   if (!opts.force && !isDirty()) return true;
@@ -671,21 +872,49 @@ function isPdfOnly(): boolean {
   return pdfOpen && currentFilename === null;
 }
 
-// Single writer for note-pane / empty-state / PDF-only visibility.
-// Invariant: the note pane is shown iff a note is open or a PDF is
-// open (`currentFilename !== null || pdfOpen`); the empty state is
-// visible exactly when the note pane is hidden. Every caller that
-// changes currentFilename or pdfOpen routes through here (refreshList,
-// openNote, deleteCurrent, closePdf, commitLoadedPdf, vault-change
-// handling via refreshList/openNote, init) instead of assigning
-// `notePaneEl.hidden` directly. Entering/leaving PDF-only changes the
-// width pages render at, so a transition with a loaded document
-// schedules a (debounced, seq-guarded) re-render; commitLoadedPdf
-// cancels that schedule because it renders explicitly right after.
+// Clears the unsupported-file pane state (visibility itself follows via
+// syncNotePaneVisibility, which every caller routes through).
+function clearUnsupportedFile(): void {
+  unsupportedRelativePath = null;
+  unsupportedFileName = null;
+}
+
+// Shows the unsupported-file pane for a clicked `file` entry. The open
+// note/PDF underneath are deliberately NOT unloaded (currentFilename and
+// pdfOpen are untouched), so returning to them is instant.
+function showUnsupportedEntry(entry: NoteSummary): void {
+  unsupportedRelativePath = entry.relativePath;
+  unsupportedFileName = entryBasename(entry.relativePath);
+  syncNotePaneVisibility();
+}
+
+// Single writer for note-pane / unsupported-pane / empty-state /
+// PDF-only visibility. Invariants: the unsupported pane, when showing,
+// replaces BOTH the note pane and the empty state; otherwise the note
+// pane is shown iff a note is open or a PDF is open
+// (`currentFilename !== null || pdfOpen`); the empty state is visible
+// exactly when both the note pane and the unsupported pane are hidden.
+// Every caller that changes currentFilename, pdfOpen, or the
+// unsupported state routes through here (refreshList, openNote,
+// deleteCurrent, closePdf, commitLoadedPdf, vault-change handling via
+// refreshList/openNote, init) instead of assigning `hidden` directly.
+// Entering/leaving PDF-only changes the width pages render at, so a
+// transition with a loaded document schedules a (debounced,
+// seq-guarded) re-render; commitLoadedPdf cancels that schedule
+// because it renders explicitly right after.
 function syncNotePaneVisibility(): void {
   const pdfOnly = isPdfOnly();
-  const showNotePane = currentFilename !== null || pdfOpen;
+  const showUnsupported = unsupportedRelativePath !== null;
+  const showNotePane =
+    !showUnsupported && (currentFilename !== null || pdfOpen);
   notePaneEl.hidden = !showNotePane;
+  unsupportedStateEl.hidden = !showUnsupported;
+  if (showUnsupported) {
+    const name =
+      unsupportedFileName ??
+      entryBasename(unsupportedRelativePath as string);
+    unsupportedStateMessageEl.textContent = `${name} — NoteSticker cannot open these files.`;
+  }
   notePaneEl.classList.toggle("pdf-only", pdfOnly);
   syncEmptyState();
   if (pdfOnly !== pdfOnlyVisible) {
@@ -695,13 +924,15 @@ function syncNotePaneVisibility(): void {
 }
 
 // Single writer for the empty state itself. Invariant: the empty state
-// is visible exactly when the note pane is hidden (now including
-// PDF-only, where the note pane is shown hosting only the PDF). Called
-// by syncNotePaneVisibility after it sets `notePaneEl.hidden`. Also
-// owns the dynamic copy (empty vault vs. notes-but-none-open) and
-// clears any stale import/PDF error whenever the empty state hides.
+// is visible exactly when BOTH the note pane and the unsupported pane
+// are hidden (including PDF-only, where the note pane is shown hosting
+// only the PDF, and unsupported-showing, where the unsupported pane
+// replaces both). Called by syncNotePaneVisibility after it sets
+// `notePaneEl.hidden` / `unsupportedStateEl.hidden`. Also owns the
+// dynamic copy (empty vault vs. notes-but-none-open) and clears any
+// stale import/PDF error whenever the empty state hides.
 function syncEmptyState(): void {
-  const showEmpty = notePaneEl.hidden;
+  const showEmpty = notePaneEl.hidden && unsupportedStateEl.hidden;
   emptyStateEl.hidden = !showEmpty;
   if (!showEmpty) {
     setEmptyStateError(null);
@@ -727,6 +958,14 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
   try {
     const fresh = await invoke<NoteSummary[]>("list_notes");
     notes = sortNotes(fresh);
+    // If the unsupported entry vanished from the vault (deleted/moved
+    // externally, or a different vault), its pane has nothing to show.
+    if (
+      unsupportedRelativePath !== null &&
+      !notes.some((n) => n.relativePath === unsupportedRelativePath)
+    ) {
+      clearUnsupportedFile();
+    }
   } catch (err) {
     console.error("list_notes failed", err);
     noteListEl.textContent = "";
@@ -741,10 +980,47 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
   syncNotePaneVisibility();
   renderList();
 
-  if (!opts.keepSelection && currentFilename && !notes.some((n) => n.filename === currentFilename)) {
+  if (!opts.keepSelection && currentFilename && !notes.some((n) => n.relativePath === currentFilename)) {
     currentFilename = null;
   }
   if (!opts.keepSelection) syncNotePaneVisibility();
+}
+
+/** Small meta badge for non-note entries: DIR, sanitized uppercase
+ *  extension, or FILE when extensionless. */
+function entryTypeBadgeLabel(entry: NoteSummary): string {
+  if (entry.kind === "directory") return "DIR";
+  const sanitized = (entry.extension ?? "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+  return sanitized || "FILE";
+}
+
+// Single click dispatch per sidebar card, routed on entry kind. Notes go
+// through the normal openNote guards; PDFs open by absolute vault path
+// without closing/switching the current note; directories open a new
+// window for that subdir as vault (pane unchanged on failure); any
+// other file shows the unsupported pane over the untouched note/PDF.
+async function handleEntryClick(entry: NoteSummary): Promise<void> {
+  switch (entry.kind) {
+    case "note":
+      await openNote(entry.relativePath);
+      return;
+    case "pdf":
+      await openPdfFromPath(joinVaultRelativePath(entry.relativePath));
+      return;
+    case "directory":
+      try {
+        await invoke("open_vault_window", { relativePath: entry.relativePath });
+      } catch (err) {
+        console.error("open_vault_window failed", err);
+        if (currentFilename) setStatus("Could not open folder");
+      }
+      return;
+    default:
+      showUnsupportedEntry(entry);
+      return;
+  }
 }
 
 function renderList() {
@@ -760,39 +1036,94 @@ function renderList() {
     return;
   }
 
-  for (const note of visible) {
+  const labels = collapsedEntryLabels(visible);
+  for (const [index, entry] of visible.entries()) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `note-item${note.filename === currentFilename ? " active" : ""}`;
+    const isActive = entry.kind === "note" && entry.relativePath === currentFilename;
+    const isPinned = entry.kind === "note" && entry.pinned;
+    btn.className = `note-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}`;
+    btn.dataset.collapsedLabel = labels[index] ?? "";
+    btn.dataset.kind = entry.kind;
+    // Full vault-relative path identifies every entry (tooltip +
+    // accessible name), in expanded cards and as the collapsed hover.
+    btn.title = entry.relativePath;
+    btn.setAttribute("aria-label", entry.relativePath);
 
     const title = document.createElement("span");
     title.className = "note-title";
-    title.textContent = note.title;
+    title.textContent = entry.title;
 
     const snippet = document.createElement("span");
     snippet.className = "note-snippet";
-    snippet.textContent = note.snippet;
+    snippet.textContent = entry.snippet;
 
     const meta = document.createElement("span");
     meta.className = "note-meta";
     const date = document.createElement("span");
-    date.textContent = formatModified(note.modified);
+    date.textContent = formatModified(entry.modified);
     meta.appendChild(date);
-    if (note.pinned) {
+    if (entry.kind !== "note") {
       const badge = document.createElement("span");
-      badge.className = "pinned-badge";
-      badge.textContent = "Pinned";
+      badge.className = "entry-type-badge";
+      badge.textContent = entryTypeBadgeLabel(entry);
       meta.appendChild(badge);
     }
+    if (isPinned) {
+      const icon = document.createElement("span");
+      icon.className = "pinned-icon";
+      icon.title = "Pinned";
+      icon.setAttribute("role", "img");
+      icon.setAttribute("aria-label", "Pinned");
+      // Static pin glyph (same paths as the toolbar pin button in
+      // index.html); built with createElementNS so no note data ever
+      // enters the markup as HTML. Colour comes from .pinned-icon CSS
+      // via stroke="currentColor", as with the other toolbar icons.
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      svg.setAttribute("width", "14");
+      svg.setAttribute("height", "14");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "2");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("focusable", "false");
+      svg.classList.add("pinned-pin");
+      for (const d of [
+        "M12 17v5",
+        "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z",
+      ]) {
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", d);
+        svg.appendChild(path);
+      }
+      icon.appendChild(svg);
+      meta.appendChild(icon);
+    }
 
-    btn.append(title, snippet, meta);
-    btn.addEventListener("click", () => void openNote(note.filename));
+    btn.append(title);
+    if (entry.snippet) btn.append(snippet);
+    btn.append(meta);
+    btn.addEventListener("click", () => void handleEntryClick(entry));
     noteListEl.appendChild(btn);
   }
 }
 
-async function openNote(filename: string): Promise<void> {
-  if (filename === currentFilename) return;
+async function openNote(relativePath: string): Promise<void> {
+  if (relativePath === currentFilename) {
+    // Already open underneath: if the unsupported pane is showing over
+    // it, simply clear that pane and reveal the note — no reload, no
+    // dirty-flush, editor remains exactly as it was.
+    if (unsupportedRelativePath !== null) {
+      clearUnsupportedFile();
+      syncNotePaneVisibility();
+      if (previewLayout !== "preview") editorView.focus();
+    }
+    return;
+  }
   // Switching away with a conflict pending would have to guess: flushing
   // keeps mine over the disk version, skipping the flush loses typing.
   // Block the switch until the user chooses; neither version is lost.
@@ -805,20 +1136,21 @@ async function openNote(filename: string): Promise<void> {
     if (!ok) return;
   }
   try {
-    const content = await invoke<string>("read_note", { filename });
-    currentFilename = filename;
+    const content = await invoke<string>("read_note", { filename: relativePath });
+    currentFilename = relativePath;
+    clearUnsupportedFile();
     saveGeneration++; // supersede any save still in flight for the old note
     savedContent = content;
     conflictDiskContent = null;
     conflictBanner.hidden = true;
     setEditorContent(content);
-    filenameInput.value = filename.replace(/\.md$/i, "");
+    filenameInput.value = noteStemFromRelativePath(relativePath);
     syncNotePaneVisibility(); // exiting PDF-only (if any) schedules a PDF re-render
     updatePinButton();
     updateWordCount();
     setStatus("Saved");
     renderList();
-    void invoke("set_last_opened", { filename }).catch(() => undefined);
+    void invoke("set_last_opened", { filename: relativePath }).catch(() => undefined);
     if (previewLayout !== "preview") editorView.focus();
   } catch (err) {
     console.error("read_note failed", err);
@@ -827,7 +1159,7 @@ async function openNote(filename: string): Promise<void> {
 }
 
 function updatePinButton() {
-  const current = notes.find((n) => n.filename === currentFilename);
+  const current = notes.find((n) => n.relativePath === currentFilename);
   const pinned = current?.pinned ?? false;
   pinNoteBtn.setAttribute("aria-pressed", String(pinned));
   pinNoteBtn.setAttribute("aria-label", pinned ? "Unpin note" : "Pin note");
@@ -841,10 +1173,12 @@ async function createNote(): Promise<void> {
   }
   if (currentFilename && isDirty() && !(await flushSave())) return;
   try {
-    const filename = await invoke<string>("create_note");
+    // Returned root basename is also its vault-relative path.
+    const relativePath = await invoke<string>("create_note");
+    clearUnsupportedFile();
     currentFilename = null; // force openNote to run for the new file
     await refreshList();
-    await openNote(filename);
+    await openNote(relativePath);
     await refreshList({ keepSelection: true });
     editorView.focus();
   } catch (err) {
@@ -865,10 +1199,11 @@ async function importNote(): Promise<void> {
       filters: [{ name: "Markdown", extensions: ["md"] }],
     });
     if (!selected || typeof selected !== "string") return; // picker cancelled
-    const filename = await invoke<string>("import_note", { sourcePath: selected });
+    // Returned root basename is also its vault-relative path.
+    const relativePath = await invoke<string>("import_note", { sourcePath: selected });
     currentFilename = null; // force openNote to run, as in createNote
     await refreshList();
-    await openNote(filename);
+    await openNote(relativePath);
     await refreshList({ keepSelection: true });
   } catch (err) {
     console.error("import_note failed", err);
@@ -902,6 +1237,7 @@ async function deleteCurrent(): Promise<void> {
     return;
   }
   currentFilename = null;
+  clearUnsupportedFile();
   saveGeneration++; // supersede any save still in flight for the deleted note
   savedContent = "";
   // The user confirmed deleting this note, conflict and all; clear the
@@ -910,8 +1246,8 @@ async function deleteCurrent(): Promise<void> {
   conflictBanner.hidden = true;
   setEditorContent("");
   await refreshList();
-  const next = notes[0];
-  if (next) await openNote(next.filename);
+  const next = firstNoteEntry(notes);
+  if (next) await openNote(next.relativePath);
   else {
     // No note left: back to the empty state, or into PDF-only mode
     // (scheduling a full-width re-render) if a PDF is open.
@@ -927,51 +1263,32 @@ async function renameCurrent(): Promise<void> {
   }
   const safe = toSafeFilename(filenameInput.value);
   if (!safe) {
-    filenameInput.value = currentFilename.replace(/\.md$/i, "");
+    filenameInput.value = noteStemFromRelativePath(currentFilename);
     setStatus("Invalid file name");
     return;
   }
-  if (safe === currentFilename) return;
+  // `safe` is a bare basename; compare against the current basename so
+  // an unchanged subdirectory note (Projects/idea.md vs idea.md) is a no-op.
+  if (safe === entryBasename(currentFilename)) return;
   // Abort if the pre-rename flush fails or is suppressed (e.g. a conflict
   // was detected mid-flush); renaming anyway would strand the editor
   // content under the old name while disk holds something else.
   if (isDirty() && !(await flushSave())) return;
   try {
-    const newFilename = await invoke<string>("rename_note", {
+    // Backend takes the old vault-relative path and a bare new basename,
+    // and returns the new vault-relative path.
+    const newRelativePath = await invoke<string>("rename_note", {
       oldFilename: currentFilename,
       newFilename: safe,
     });
     savedContent = editorContent();
     currentFilename = null;
     await refreshList();
-    await openNote(newFilename);
+    await openNote(newRelativePath);
   } catch (err) {
     console.error("rename_note failed", err);
     setStatus(err instanceof Error ? err.message : "Rename failed");
-    filenameInput.value = currentFilename?.replace(/\.md$/i, "") ?? "";
-  }
-}
-
-async function exportCurrent(): Promise<void> {
-  if (!currentFilename) return;
-  if (conflictDiskContent !== null) {
-    setStatus("Resolve the conflict first");
-    return;
-  }
-  if (!(await flushSave())) return;
-  const stem = deriveTitle(editorContent(), currentFilename).replace(/[<>:"/\\|?*]/g, "-");
-  const dest = await saveDialog({
-    title: "Export note as Markdown",
-    defaultPath: `${stem || "note"}.md`,
-    filters: [{ name: "Markdown", extensions: ["md"] }],
-  });
-  if (!dest) return;
-  try {
-    await invoke("export_note", { filename: currentFilename, destPath: dest });
-    setStatus("Exported");
-  } catch (err) {
-    console.error("export_note failed", err);
-    setStatus("Export failed");
+    filenameInput.value = currentFilename ? noteStemFromRelativePath(currentFilename) : "";
   }
 }
 
@@ -1000,6 +1317,271 @@ async function refreshPreview(): Promise<void> {
   const html = await renderPreview(editorContent());
   if (seq !== previewRenderSeq || previewLayout === "edit") return;
   previewEl.innerHTML = html;
+  // Marked renders task checkboxes disabled. Enable them in the
+  // already-sanitized DOM (renderPreview/DOMPurify above is untouched)
+  // so they are clickable and focusable, and record each one's
+  // rendered checked state for the click handler's safety checks.
+  previewEl
+    .querySelectorAll<HTMLInputElement>(PREVIEW_TASK_CHECKBOX_SELECTOR)
+    .forEach((checkbox) => {
+      checkbox.disabled = false;
+      checkbox.removeAttribute("disabled");
+      previewCheckboxChecked.set(checkbox, checkbox.checked);
+    });
+  // Insert preview heading fold toggles into the already-sanitized
+  // DOM (DOM APIs only in syncPreviewHeadingFolds) and re-apply any
+  // folded sections, so fold state survives every re-render.
+  syncPreviewHeadingFolds();
+}
+
+type PreviewHeadingInfo = {
+  heading: HTMLElement;
+  level: number;
+  key: string;
+  sectionElements: Element[];
+};
+
+function previewHeadingLevel(element: Element): number | null {
+  const match = /^H([1-6])$/.exec(element.tagName);
+  return match ? Number(match[1]) : null;
+}
+
+function previewHeadingText(heading: Element): string {
+  // Once a toggle has been inserted the heading text lives in the
+  // wrapper span, so reading it there keeps the button glyph out of
+  // the fold key; before insertion this is just the heading's text.
+  const textSpan = heading.querySelector(":scope > .preview-heading-text");
+  return (textSpan?.textContent ?? heading.textContent ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function collectPreviewHeadings(children: Element[]): PreviewHeadingInfo[] {
+  const headings: PreviewHeadingInfo[] = [];
+  const occurrenceByBase = new Map<string, number>();
+  children.forEach((child, index) => {
+    const level = previewHeadingLevel(child);
+    if (level === null) return;
+    const base = `${level}:${previewHeadingText(child)}`;
+    const occurrence = occurrenceByBase.get(base) ?? 0;
+    occurrenceByBase.set(base, occurrence + 1);
+    const key = `${base}:${occurrence}`;
+    const sectionElements: Element[] = [];
+    for (let i = index + 1; i < children.length; i++) {
+      const sibling = children[i];
+      if (!sibling) break;
+      const siblingLevel = previewHeadingLevel(sibling);
+      if (siblingLevel !== null && siblingLevel <= level) break;
+      sectionElements.push(sibling);
+    }
+    headings.push({ heading: child as HTMLElement, level, key, sectionElements });
+  });
+  return headings;
+}
+
+/**
+ * (Re)builds preview heading fold toggles and recomputes section
+ * visibility from scratch from previewFoldedKeys: every top-level
+ * element first has the fold-hidden marker cleared, then each folded
+ * heading hides its whole section. Recomputing (rather than toggling
+ * classes per click) is what keeps nested folds independent — a
+ * deeper heading inside a folded section keeps its own key, so it
+ * stays folded when its parent re-expands. Called after every
+ * preview render (fresh DOM, buttons re-inserted) and on every fold
+ * toggle (same DOM, glyph/aria refreshed). Idempotent: the text
+ * wrapper span is created once and an existing toggle is reused.
+ * All heading content is already sanitized at this point; nodes are
+ * only moved via DOM APIs, never re-serialized through innerHTML.
+ * Hidden elements stay in the DOM, so the preview task-checkbox
+ * ordinal mapping over all rendered checkboxes is unchanged.
+ */
+function syncPreviewHeadingFolds(): void {
+  const children = Array.from(previewEl.children);
+  const headings = collectPreviewHeadings(children);
+
+  for (const info of headings) {
+    const { heading, key, sectionElements } = info;
+    let textSpan = heading.querySelector<HTMLSpanElement>(
+      ":scope > .preview-heading-text",
+    );
+    if (!textSpan) {
+      const created = document.createElement("span");
+      created.className = "preview-heading-text";
+      Array.from(heading.childNodes).forEach((node) => {
+        if (
+          node instanceof Element &&
+          node.classList.contains("preview-fold-toggle")
+        ) {
+          return;
+        }
+        created.appendChild(node);
+      });
+      heading.appendChild(created);
+      textSpan = created;
+    }
+
+    let toggle = heading.querySelector<HTMLButtonElement>(
+      ":scope > .preview-fold-toggle",
+    );
+    if (sectionElements.length === 0) {
+      toggle?.remove();
+      continue;
+    }
+    if (!toggle) {
+      toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "preview-fold-toggle";
+      heading.insertBefore(toggle, textSpan);
+    }
+    const folded = previewFoldedKeys.has(key);
+    toggle.dataset.previewFoldKey = key;
+    toggle.textContent = folded ? "+" : "-";
+    toggle.setAttribute("aria-expanded", String(!folded));
+    toggle.setAttribute(
+      "aria-label",
+      folded ? "Expand section" : "Collapse section",
+    );
+  }
+
+  children.forEach((child) => child.classList.remove(PREVIEW_FOLD_HIDDEN_CLASS));
+  for (const info of headings) {
+    if (!previewFoldedKeys.has(info.key)) continue;
+    info.sectionElements.forEach((element) =>
+      element.classList.add(PREVIEW_FOLD_HIDDEN_CLASS),
+    );
+  }
+}
+
+/**
+ * Delegated click handler for preview heading fold toggles,
+ * registered once on the persistent previewEl in init() next to the
+ * task-checkbox handler, so it survives innerHTML re-renders. Only
+ * clicks inside a .preview-fold-toggle are handled; every other
+ * click (links, text selection, task checkboxes) falls through
+ * untouched — checkbox targets never match the toggle selector, and
+ * neither handler calls stopPropagation, so the two never interfere.
+ */
+function handlePreviewFoldToggleClick(event: MouseEvent): void {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  const button = target.closest<HTMLButtonElement>(PREVIEW_FOLD_TOGGLE_SELECTOR);
+  if (!button || !previewEl.contains(button)) return;
+  const key = button.dataset.previewFoldKey;
+  if (!key) return;
+  event.preventDefault();
+  if (previewFoldedKeys.has(key)) {
+    previewFoldedKeys.delete(key);
+  } else {
+    previewFoldedKeys.add(key);
+  }
+  syncPreviewHeadingFolds();
+}
+
+/**
+ * Single delegated click handler for preview task checkboxes,
+ * registered once on the persistent `previewEl` in init(), so it
+ * survives `innerHTML` re-renders. Clicks anywhere else in the
+ * preview (links, text selection, copy) are untouched.
+ *
+ * A checkbox click is mapped back to the source by ordinal position:
+ * the clicked box is the nth rendered task checkbox, the editor
+ * document is scanned with findTaskCheckboxes(), and the toggle is
+ * dispatched only when the counts match, the nth source checkbox's
+ * checked state equals the state this DOM node was rendered with,
+ * and the source character at the computed offset is the expected
+ * space/x/X. On any mismatch nothing is edited and the refusal is
+ * logged — never guess at a mapping (that would corrupt the note).
+ *
+ * The toggle itself is the same one-character dispatch Ctrl/Cmd+L
+ * makes at the absolute source offset, selection carried through
+ * unchanged, so undo, dirty marking, autosave, and the existing
+ * pending-conflict autosave refusal all behave exactly as for a
+ * typed edit. `click` only is handled (never `change` too), and
+ * `preventDefault()` stops the browser toggling the DOM box behind
+ * our back — the source dispatch + re-render is the only change.
+ * Because enabled checkboxes are focusable, Space activation (which
+ * fires a click) reaches this same handler with no extra code.
+ */
+function handlePreviewCheckboxClick(event: MouseEvent): void {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  if (input.type !== "checkbox") return;
+  if (!input.matches(PREVIEW_TASK_CHECKBOX_SELECTOR)) return;
+
+  event.preventDefault();
+
+  const refuse = (reason: string): void => {
+    console.error(`Preview checkbox toggle refused: ${reason}`);
+  };
+
+  const rendered = previewEl.querySelectorAll<HTMLInputElement>(
+    PREVIEW_TASK_CHECKBOX_SELECTOR,
+  );
+  let index = -1;
+  rendered.forEach((checkbox, i) => {
+    if (checkbox === input) index = i;
+  });
+  if (index < 0) {
+    refuse("clicked checkbox is not among the preview task checkboxes");
+    return;
+  }
+
+  const markdown = editorContent();
+  const source = findTaskCheckboxes(markdown);
+  if (rendered.length !== source.length) {
+    refuse(
+      `preview has ${rendered.length} task checkbox(es) but the source has ${source.length}`,
+    );
+    return;
+  }
+
+  const task = source[index];
+  if (!task) {
+    refuse(`no source task checkbox at preview index ${index}`);
+    return;
+  }
+
+  const renderedChecked = previewCheckboxChecked.get(input);
+  if (renderedChecked === undefined) {
+    refuse("no rendered checked state recorded for the clicked checkbox");
+    return;
+  }
+  if (task.checked !== renderedChecked) {
+    refuse(
+      `source checkbox ${index} is ${task.checked ? "checked" : "unchecked"} ` +
+        `but the preview rendered it ${renderedChecked ? "checked" : "unchecked"} (preview may be stale)`,
+    );
+    return;
+  }
+
+  const sourceChar = markdown[task.offset];
+  const charMatches = task.checked
+    ? sourceChar === "x" || sourceChar === "X"
+    : sourceChar === " ";
+  if (!charMatches) {
+    refuse(
+      `source character at offset ${task.offset} is ${JSON.stringify(sourceChar)}, ` +
+        `expected ${task.checked ? '"x" or "X"' : '" "'}`,
+    );
+    return;
+  }
+
+  editorView.dispatch({
+    changes: { from: task.offset, to: task.offset + 1, insert: task.toggledChar },
+    selection: editorView.state.selection,
+  });
+
+  // Reflect the new source state on this DOM node immediately: in
+  // split mode its re-render is debounced (~300ms), and the recorded
+  // state lets a rapid follow-up click on the same node validate
+  // against the toggled source instead of the stale render. In full
+  // preview mode nothing re-renders on docChanged, so refresh
+  // explicitly (the previewRenderSeq guard drops stale renders).
+  const newChecked = !task.checked;
+  input.checked = newChecked;
+  previewCheckboxChecked.set(input, newChecked);
+  if (previewLayout === "preview") void refreshPreview();
 }
 
 async function enterPreviewLayout(mode: "preview" | "split"): Promise<void> {
@@ -1032,28 +1614,50 @@ async function toggleSplitPreview(): Promise<void> {
   }
 }
 
-async function handleExternalChange(filenames: string[]): Promise<void> {
+// `relativePaths` are vault-relative paths for every entry kind (the
+// watcher is recursive); the open note is compared by its relative
+// identity, so subdirectory notes reload/conflict exactly like root
+// ones — including while the unsupported pane covers the editor.
+async function handleExternalChange(relativePaths: string[]): Promise<void> {
   await refreshList({ keepSelection: true });
-  if (!currentFilename || !filenames.includes(currentFilename)) return;
-  const filename = currentFilename;
-  // Snapshot dirtiness before the read: an autosave already in flight may
-  // complete during the read and flip isDirty() to false (it writes mine
-  // and sets savedContent = mine). Deciding on the snapshot keeps such an
-  // external edit on the conflict path instead of silently reloading over
-  // the editor; the banner's click-time re-read then resolves it against
-  // whatever is actually on disk.
+  if (!currentFilename || !relativePaths.includes(currentFilename)) return;
+  const relativePath = currentFilename;
+  // Snapshot dirtiness before the read. The snapshot is consulted only
+  // for a *genuine* external edit (disk differs from both savedContent
+  // and the editor): an autosave already in flight may complete during
+  // the read and flip isDirty() to false (it writes the editor content
+  // and sets savedContent to it), but deciding on the snapshot keeps
+  // such a genuine external edit on the conflict path instead of
+  // silently reloading over the editor; the banner's click-time re-read
+  // then resolves it against whatever is actually on disk. The snapshot
+  // must not, however, turn our own echoed write into a conflict —
+  // classifyExternalChange checks disk against savedContent (evaluated
+  // here, after the read, so a write completing during the read counts)
+  // before wasDirty is ever consulted.
   const wasDirty = isDirty();
 
   let disk: string;
   try {
-    disk = await invoke<string>("read_note", { filename });
+    disk = await invoke<string>("read_note", { filename: relativePath });
   } catch {
     return; // deleted externally; the refreshed list already reflects it
   }
-  if (filename !== currentFilename) return; // switched away while reading
-  if (disk === editorContent()) return; // our own write echoed back
+  if (relativePath !== currentFilename) return; // switched away while reading
 
-  if (!isDirty() && !wasDirty) {
+  const action = classifyExternalChange({
+    diskContent: disk,
+    editorContent: editorContent(),
+    savedContent,
+    wasDirty,
+  });
+  // Own echo: disk equals the editor content, or equals savedContent —
+  // the last content we wrote/loaded (e.g. an autosave of A landed, the
+  // user has since typed B, and the watcher's event for A arrives now).
+  // Do nothing at all: no banner, and crucially do not cancel the
+  // pending autosave for B or gate later saves behind a phantom conflict.
+  if (action === "own-echo") return;
+
+  if (action === "reload") {
     saveGeneration++; // supersede any save still in flight for this note
     savedContent = disk;
     setEditorContent(disk);
@@ -1064,7 +1668,8 @@ async function handleExternalChange(filenames: string[]): Promise<void> {
     conflictBanner.hidden = false;
     // Stop the pending autosave now; flushSave/the editor listener also
     // refuse to start saves while this is set, so disk keeps the external
-    // version until the user clicks "Load disk version" or "Keep mine".
+    // version until the user clicks "Discard Current & Load Disk Version"
+    // or "Save Current".
     scheduleAutosave.cancel();
   }
 }
@@ -1185,14 +1790,380 @@ async function installPendingUpdate(): Promise<void> {
   }
 }
 
+// Single writer for the always-on-top state shared by the header
+// button and the Settings checkbox: local var, header aria-pressed,
+// and the settings checkbox all move together, only here.
+function syncAlwaysOnTopUi(enabled: boolean): void {
+  alwaysOnTop = enabled;
+  alwaysOnTopBtn.setAttribute("aria-pressed", String(enabled));
+  alwaysOnTopToggle.checked = enabled;
+}
+
+// Shared apply path for BOTH controls. The backend command applies the
+// window state and persists it, rolling back on error, so nothing is
+// flipped optimistically: only a successful result syncs the UI (from
+// the value the backend returns). On failure both controls are put
+// back to the previous value, so they can never desync.
+async function applyAlwaysOnTop(enabled: boolean): Promise<void> {
+  const previous = alwaysOnTop;
+  try {
+    const applied = await invoke<boolean>("set_always_on_top", { enabled });
+    syncAlwaysOnTopUi(applied === true);
+    setStatus(applied === true ? "Always on top on" : "Always on top off");
+  } catch (err) {
+    console.error("set_always_on_top failed", err);
+    syncAlwaysOnTopUi(previous);
+    setStatus("Could not change always-on-top setting");
+  }
+}
+
+// Single writer for the sidebar collapsed state: local var, the
+// `sidebar-collapsed` body class (same pattern as `resizing-sidebar`),
+// and the toggle button's aria-expanded/label all move together here.
+//
+// Toggle animation: the width transition itself lives in style.css but
+// is scoped to `body.sidebar-animating` ONLY, so the drag resizer
+// (which rewrites --sidebar-width on every pointermove) never lags
+// behind a permanent transition. With `animate`, the class is added
+// BEFORE `sidebar-collapsed` flips so the transition applies to this
+// change, and removed by a 240ms timeout (CSS transition is 220ms) so
+// it can never stick. Re-toggling mid-animation clears the previous
+// timer and schedules a fresh one: coverage extends to 240ms after the
+// LAST toggle, the class is removed exactly once, and the CSS
+// transition retargets smoothly from the current interpolated width.
+// The collapsed/expanded content still flips at animation start (rail
+// boxes while shrinking, expanded content while growing) — accepted
+// simple behaviour, no FLIP/crossfade. `animate:false` (the default)
+// touches neither the class nor the timer, so a failure resync riding
+// on a previous toggle's still-running animation leaves that timer to
+// expire and remove the class — never stranded. Reduced motion skips
+// the class entirely here (and style.css nulls the transition under
+// `prefers-reduced-motion` as belt-and-braces), so the toggle still
+// completes instantly to the correct state.
+const SIDEBAR_ANIMATING_CLASS_MS = 240;
+let sidebarAnimatingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function syncSidebarCollapsedUi(
+  collapsed: boolean,
+  opts?: { animate?: boolean },
+): void {
+  if (opts?.animate === true && !prefersReducedMotion()) {
+    if (sidebarAnimatingTimer !== null) {
+      clearTimeout(sidebarAnimatingTimer);
+      sidebarAnimatingTimer = null;
+    }
+    document.body.classList.add("sidebar-animating");
+    sidebarAnimatingTimer = setTimeout(() => {
+      sidebarAnimatingTimer = null;
+      document.body.classList.remove("sidebar-animating");
+    }, SIDEBAR_ANIMATING_CLASS_MS);
+  }
+  sidebarCollapsed = collapsed;
+  document.body.classList.toggle("sidebar-collapsed", collapsed);
+  sidebarToggleBtn.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  sidebarToggleBtn.setAttribute("aria-label", label);
+  sidebarToggleBtn.title = label;
+}
+
+// Mirrors applyAlwaysOnTop: the backend command persists the value and
+// rolls back on error, so nothing is flipped optimistically — only a
+// successful result syncs the UI (from the returned value). On failure
+// the UI is put back to the previous state, so it can never desync.
+// Returns true when the backend applied the request.
+async function applySidebarCollapsed(collapsed: boolean): Promise<boolean> {
+  const previous = sidebarCollapsed;
+  try {
+    const applied = await invoke<boolean>("set_sidebar_collapsed", { collapsed });
+    // User-initiated toggle: animate the success sync (the class is
+    // added before the collapsed flip inside syncSidebarCollapsedUi).
+    syncSidebarCollapsedUi(applied === true, { animate: true });
+    return true;
+  } catch (err) {
+    console.error("set_sidebar_collapsed failed", err);
+    // Failure resync must not START a new animation: animate:false
+    // leaves any previous toggle's animating class/timer untouched,
+    // and that timer still expires and removes the class.
+    syncSidebarCollapsedUi(previous, { animate: false });
+    return false;
+  }
+}
+
+// --- Settings panel height animation fallback (WebKit/WKWebView) ---
+// Chromium (incl. WebView2 on Windows) animates the panel purely in
+// CSS: `#settings-panel::details-content { height: 0 -> auto }` with
+// `interpolate-size: allow-keywords` making the `auto` endpoint
+// interpolable. WKWebView recognises `::details-content` (which is
+// why the `@supports selector(::details-content)` block in style.css
+// suppresses the old open-only `.settings-body` keyframe fallback
+// there) but does not support `interpolate-size: allow-keywords`, so
+// height has no interpolable endpoint and snaps instantly in both
+// directions. The fallback below therefore runs ONLY when that exact
+// feature is unsupported: it animates `.settings-body`'s height with
+// WAAPI (~300ms ease both ways, keeping `open` set until a close
+// finishes so native details does not hide the content instantly),
+// while engines with `interpolate-size` keep the untouched native
+// CSS path — the summary handler branches on
+// `settingsJsHeightFallback` so the two never double-animate.
+const SETTINGS_HEIGHT_ANIMATION_MS = 300;
+const settingsBodyEl = settingsPanel.querySelector<HTMLElement>(".settings-body");
+let settingsJsHeightFallback = false;
+// Last requested end state. Authoritative while an animation runs,
+// because `open` deliberately stays true throughout a closing
+// animation (see setSettingsOpenAnimated); when idle, callers read
+// `settingsPanel.open` directly instead.
+let settingsTargetOpen = settingsPanel.open;
+let settingsHeightAnimation: Animation | null = null;
+// Bumped whenever an animation is superseded/finalised, so a stale
+// onfinish/oncancel from an interrupted animation can never clear
+// the inline height or flip `open` for its replacement.
+let settingsHeightAnimationSeq = 0;
+
+function prefersReducedMotion(): boolean {
+  try {
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
+function supportsInterpolateSizeAllowKeywords(): boolean {
+  // Each syntax in its own try/catch: an engine may throw on the
+  // (property, value) form while accepting the condition-text form.
+  const check = (query: () => boolean): boolean => {
+    try {
+      return query();
+    } catch {
+      return false;
+    }
+  };
+  return (
+    check(() => CSS.supports("interpolate-size", "allow-keywords")) ||
+    check(() => CSS.supports("interpolate-size: allow-keywords"))
+  );
+}
+
+function clearSettingsBodyHeightConstraint(): void {
+  if (!settingsBodyEl) return;
+  settingsBodyEl.style.height = "";
+  settingsBodyEl.style.overflow = "";
+}
+
+// While a fallback close is animating, `open` is still set, so the
+// `[open]` gear-rotation rule would keep the gear rotated until the
+// very end. Reflect the toggle *intent* instead (style.css zeroes
+// the transform under this class), matching the native path where
+// the gear un-rotates concurrently with the height animation. Scoped
+// to a running animation: keyed on intent alone it would linger
+// while the panel sits closed and suppress the gear's hover/focus
+// rotation there.
+function syncSettingsClosingClass(): void {
+  settingsPanel.classList.toggle(
+    "settings-js-closing",
+    settingsJsHeightFallback && !settingsTargetOpen && settingsHeightAnimation !== null,
+  );
+}
+
+// Land directly on the last requested state: drop the animation and
+// its inline height/overflow constraint, then apply `open`. Used for
+// reduced-motion toggles and to un-clip after a mid-animation resize
+// (panel content height may have changed under the animation).
+function setSettingsOpenInstant(open: boolean): void {
+  const animation = settingsHeightAnimation;
+  settingsHeightAnimation = null;
+  settingsHeightAnimationSeq += 1;
+  if (animation) {
+    try {
+      animation.cancel();
+    } catch {
+      // Already finished/cancelled; finalising below is enough.
+    }
+  }
+  clearSettingsBodyHeightConstraint();
+  settingsTargetOpen = open;
+  settingsPanel.open = open;
+  syncSettingsClosingClass();
+}
+
+function cancelSettingsHeightAnimationToFinal(): void {
+  setSettingsOpenInstant(settingsTargetOpen);
+}
+
+function setSettingsOpenAnimated(open: boolean): void {
+  // Engines with the CSS path never reach here from the summary
+  // handler; keep a plain assignment as a safe default regardless.
+  if (!settingsJsHeightFallback) {
+    settingsTargetOpen = open;
+    settingsPanel.open = open;
+    return;
+  }
+  if (!settingsBodyEl || prefersReducedMotion()) {
+    setSettingsOpenInstant(open);
+    return;
+  }
+
+  const interrupting = settingsHeightAnimation !== null;
+  if (interrupting ? settingsTargetOpen === open : settingsPanel.open === open) {
+    // Already settled at / heading to the requested state (e.g. the
+    // collapsed-rail gear re-asserting `open` on an open panel, whose
+    // body the sidebar expansion has just revealed again).
+    settingsTargetOpen = open;
+    syncSettingsClosingClass();
+    return;
+  }
+  settingsTargetOpen = open;
+  syncSettingsClosingClass();
+
+  let fromHeight: number;
+  let naturalHeight: number;
+  if (interrupting) {
+    // Reverse from wherever the interrupted animation currently is;
+    // scrollHeight still reports the full content height while the
+    // body is clipped by the running animation/inline height.
+    fromHeight = settingsBodyEl.getBoundingClientRect().height;
+    naturalHeight = settingsBodyEl.scrollHeight;
+  } else if (open) {
+    // Reveal synchronously so scrollHeight is measurable, then pin
+    // the body to 0px below — all in this task, before any paint, so
+    // there is no flash of the fully-open panel.
+    settingsPanel.open = true;
+    naturalHeight = settingsBodyEl.scrollHeight;
+    fromHeight = 0;
+  } else {
+    fromHeight = settingsBodyEl.getBoundingClientRect().height;
+    naturalHeight = settingsBodyEl.scrollHeight;
+  }
+  const toHeight = open ? naturalHeight : 0;
+  if (!Number.isFinite(naturalHeight) || naturalHeight <= 0 || fromHeight === toHeight) {
+    setSettingsOpenInstant(open);
+    return;
+  }
+
+  const previousAnimation = settingsHeightAnimation;
+  settingsHeightAnimationSeq += 1;
+  const seq = settingsHeightAnimationSeq;
+  if (previousAnimation) {
+    try {
+      previousAnimation.cancel();
+    } catch {
+      // Superseded below either way.
+    }
+  }
+
+  settingsBodyEl.style.height = `${fromHeight}px`;
+  settingsBodyEl.style.overflow = "hidden";
+  let animation: Animation;
+  try {
+    animation = settingsBodyEl.animate(
+      [{ height: `${fromHeight}px` }, { height: `${toHeight}px` }],
+      {
+        // Scale by distance travelled so reversing mid-animation
+        // keeps the same speed instead of restarting a full 300ms.
+        duration: Math.max(
+          1,
+          Math.round(
+            (SETTINGS_HEIGHT_ANIMATION_MS * Math.abs(toHeight - fromHeight)) /
+              naturalHeight,
+          ),
+        ),
+        easing: "ease",
+        fill: "forwards",
+      },
+    );
+  } catch (err) {
+    console.error("settings height animation failed", err);
+    setSettingsOpenInstant(open);
+    return;
+  }
+  settingsHeightAnimation = animation;
+  syncSettingsClosingClass();
+
+  // Shared by finish and external cancel (e.g. the body becoming
+  // display:none). Our own cancel() calls bump the sequence first,
+  // so they cannot re-enter here. Clearing the inline constraint
+  // and applying the final `open` in the same task means a close
+  // never flashes the full-height body for a frame.
+  const finalize = () => {
+    if (seq !== settingsHeightAnimationSeq || settingsHeightAnimation !== animation) return;
+    settingsHeightAnimation = null;
+    settingsHeightAnimationSeq += 1;
+    try {
+      animation.cancel();
+    } catch {
+      // Already finished; clearing below is enough.
+    }
+    clearSettingsBodyHeightConstraint();
+    settingsTargetOpen = open;
+    settingsPanel.open = open;
+    syncSettingsClosingClass();
+  };
+  animation.onfinish = finalize;
+  animation.oncancel = finalize;
+}
+
+function toggleSettingsOpenAnimated(): void {
+  const currentIntent = settingsHeightAnimation ? settingsTargetOpen : settingsPanel.open;
+  setSettingsOpenAnimated(!currentIntent);
+}
+
+// One-time activation, called from init() before the summary handler
+// is registered. On engines WITH `interpolate-size: allow-keywords`
+// (Windows WebView2/Chromium) this is a no-op and the handler keeps
+// the native details/CSS behaviour exactly as before.
+function initSettingsHeightFallback(): void {
+  if (supportsInterpolateSizeAllowKeywords()) return;
+  if (!settingsBodyEl || typeof settingsBodyEl.animate !== "function") return;
+  settingsJsHeightFallback = true;
+  settingsPanel.classList.add("settings-js-height-fallback");
+  settingsTargetOpen = settingsPanel.open;
+  syncSettingsClosingClass();
+
+  // A resize mid-animation can change the panel's natural height
+  // (e.g. the vault path wraps) out from under the fixed-px inline
+  // height, leaving it clipped — jump to the final state instead.
+  window.addEventListener("resize", () => {
+    if (settingsHeightAnimation) cancelSettingsHeightAnimationToFinal();
+  });
+
+  // Turning reduced motion on mid-animation likewise lands on the
+  // final state immediately instead of finishing the animation.
+  try {
+    const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onMotionChange = () => {
+      if (motionQuery.matches && settingsHeightAnimation) {
+        cancelSettingsHeightAnimationToFinal();
+      }
+    };
+    if (typeof motionQuery.addEventListener === "function") {
+      motionQuery.addEventListener("change", onMotionChange);
+    } else {
+      // Older WebKit only has the deprecated MediaQueryList.addListener.
+      (motionQuery as MediaQueryList & {
+        addListener?: (listener: () => void) => void;
+      }).addListener?.(onMotionChange);
+    }
+  } catch {
+    // Motion-change tracking is best-effort; toggles still check
+    // prefersReducedMotion() live at click time.
+  }
+}
+
 async function loadSettings(): Promise<void> {
   try {
     const settings = await invoke<ResolvedSettings>("get_settings");
-    vaultPathEl.textContent = settings.vaultPath;
+    // Retain the full absolute path for building sidebar PDF paths;
+    // the element below only ever shows the shortened display form.
+    currentVaultPath = settings.vaultPath;
+    vaultPathEl.textContent = formatVaultDisplayPath(settings.vaultPath);
     vaultPathEl.title = settings.vaultPath;
     autostartToggle.checked = settings.autostart;
+    syncAlwaysOnTopUi(settings.alwaysOnTop === true);
+    // Startup restore: animate:false so the persisted state appears
+    // instantly on launch instead of sliding in.
+    syncSidebarCollapsedUi(settings.sidebarCollapsed === true, { animate: false });
     if (settings.sidebarWidth != null) setSidebarWidth(settings.sidebarWidth);
     persistedAccentTheme = applyAccentTheme(settings.accentTheme);
+    persistedEditorFontSize = applyEditorFontSize(settings.editorFontSize);
   } catch (err) {
     console.error("get_settings failed", err);
   }
@@ -1209,7 +2180,48 @@ async function init(): Promise<void> {
   emptyPdfBtn.addEventListener("click", () => void openPdfFromEmptyState());
   searchEl.addEventListener("input", renderList);
 
+  sidebarToggleBtn.addEventListener("click", () => {
+    void applySidebarCollapsed(!sidebarCollapsed);
+  });
+
+  // Collapsed-rail magnifier: expand the sidebar, then focus the
+  // search input (only when the expand actually took effect).
+  searchToggleBtn.addEventListener("click", async () => {
+    const applied = await applySidebarCollapsed(false);
+    if (applied && !sidebarCollapsed) searchEl.focus();
+  });
+
+  // Settings gear: one coherent click path (mouse and keyboard
+  // Enter/Space on the summary both surface as click). Engines with
+  // `interpolate-size` keep the exact previous behaviour — expanded:
+  // native details toggling drives the CSS height animation;
+  // collapsed: expand the sidebar first, then open (the body is
+  // hidden in the rail, so a plain toggle would flip `open`
+  // invisibly). Fallback engines (no `interpolate-size`) always
+  // preventDefault so native toggling cannot double-toggle against
+  // the JS animation: collapsed still expands first and then opens
+  // (animated, or instantly if the panel was already open, matching
+  // the native reveal), expanded toggles via the WAAPI helper.
+  initSettingsHeightFallback();
+  settingsPanel.querySelector("summary")?.addEventListener("click", async (e) => {
+    if (!settingsJsHeightFallback) {
+      if (!sidebarCollapsed) return;
+      e.preventDefault();
+      const applied = await applySidebarCollapsed(false);
+      if (applied && !sidebarCollapsed) settingsPanel.open = true;
+      return;
+    }
+    e.preventDefault();
+    if (sidebarCollapsed) {
+      const applied = await applySidebarCollapsed(false);
+      if (applied && !sidebarCollapsed) setSettingsOpenAnimated(true);
+      return;
+    }
+    toggleSettingsOpenAnimated();
+  });
+
   sidebarResizer.addEventListener("pointerdown", (e) => {
+    if (sidebarCollapsed) return;
     if (e.button !== 0) return;
     e.preventDefault();
     sidebarResizer.setPointerCapture(e.pointerId);
@@ -1217,6 +2229,7 @@ async function init(): Promise<void> {
     const startX = e.clientX;
     const startWidth = sidebarWidth;
     const onMove = (ev: PointerEvent) => {
+      if (sidebarCollapsed) return;
       setSidebarWidth(startWidth + ev.clientX - startX);
       scheduleSidebarWidthSave();
     };
@@ -1231,6 +2244,7 @@ async function init(): Promise<void> {
     sidebarResizer.addEventListener("pointercancel", onUp);
   });
   sidebarResizer.addEventListener("keydown", (e) => {
+    if (sidebarCollapsed) return;
     let next: number | null = null;
     if (e.key === "ArrowLeft") next = sidebarWidth - 16;
     else if (e.key === "ArrowRight") next = sidebarWidth + 16;
@@ -1317,7 +2331,7 @@ async function init(): Promise<void> {
 
   pinNoteBtn.addEventListener("click", async () => {
     if (!currentFilename) return;
-    const current = notes.find((n) => n.filename === currentFilename);
+    const current = notes.find((n) => n.relativePath === currentFilename);
     try {
       await invoke("set_pinned", { filename: currentFilename, pinned: !(current?.pinned ?? false) });
       await refreshList({ keepSelection: true });
@@ -1329,18 +2343,21 @@ async function init(): Promise<void> {
 
   previewToggleBtn.addEventListener("click", () => void togglePreview());
   splitToggleBtn.addEventListener("click", () => void toggleSplitPreview());
+  // One delegated listener on the persistent preview element: it
+  // survives innerHTML re-renders and handles every rendered task
+  // checkbox (mouse click, and Space on a focused checkbox, which
+  // browsers surface as a click) without per-render listeners.
+  previewEl.addEventListener("click", handlePreviewCheckboxClick);
+  // Same delegated pattern for preview heading fold toggles: one
+  // listener on the persistent preview element, targets inside
+  // .preview-fold-toggle only, so it survives re-renders and never
+  // overlaps the checkbox handler's targets.
+  previewEl.addEventListener("click", handlePreviewFoldToggleClick);
 
-  alwaysOnTopBtn.addEventListener("click", async () => {
-    alwaysOnTop = !alwaysOnTop;
-    alwaysOnTopBtn.setAttribute("aria-pressed", String(alwaysOnTop));
-    try {
-      await getCurrentWindow().setAlwaysOnTop(alwaysOnTop);
-    } catch (err) {
-      console.error("setAlwaysOnTop failed", err);
-    }
+  alwaysOnTopBtn.addEventListener("click", () => {
+    void applyAlwaysOnTop(!alwaysOnTop);
   });
 
-  el<HTMLButtonElement>("export-note").addEventListener("click", () => void exportCurrent());
   el<HTMLButtonElement>("reveal-note").addEventListener("click", () => {
     if (currentFilename) void invoke("reveal_note", { filename: currentFilename }).catch(() => undefined);
   });
@@ -1348,14 +2365,15 @@ async function init(): Promise<void> {
 
   el<HTMLButtonElement>("conflict-reload").addEventListener("click", async () => {
     if (conflictDiskContent === null || !currentFilename) return;
-    const filename = currentFilename;
-    // Supersede any save that was already in flight when the conflict was
-    // detected, and wait for it to settle before re-reading: its write may
-    // still land (disk = mine), and the re-read must observe that outcome
+    const relativePath = currentFilename;
+    // "Discard Current & Load Disk Version": supersede any save that was
+    // already in flight when the conflict was detected, and wait for it
+    // to settle before re-reading: its write may still land (disk =
+    // current editor content), and the re-read must observe that outcome
     // instead of loading a stale snapshot that diverges from disk.
     saveGeneration++;
     if (saveInFlight) await saveInFlight.catch(() => undefined);
-    if (filename !== currentFilename || conflictDiskContent === null) return;
+    if (relativePath !== currentFilename || conflictDiskContent === null) return;
 
     // Re-read at click time rather than trusting the banner's snapshot:
     // the file may have been edited again while the banner was up, and
@@ -1363,19 +2381,19 @@ async function init(): Promise<void> {
     // If a newer external edit is detected (banner snapshot changes) while
     // a re-read is in flight, loop and re-read again so we load the newest.
     for (;;) {
-      if (filename !== currentFilename || conflictDiskContent === null) return;
+      if (relativePath !== currentFilename || conflictDiskContent === null) return;
       const bannerSnapshot: string = conflictDiskContent;
       let disk: string;
       try {
-        disk = await invoke<string>("read_note", { filename });
+        disk = await invoke<string>("read_note", { filename: relativePath });
       } catch (err) {
         console.error("read_note failed", err);
         // e.g. deleted externally: never claim Saved for off-disk content.
-        // Keep the banner (and "Keep mine" as the way to recreate the file).
+        // Keep the banner (and "Save Current" as the way to recreate the file).
         setStatus("Could not load disk version");
         return;
       }
-      if (filename !== currentFilename || conflictDiskContent === null) return;
+      if (relativePath !== currentFilename || conflictDiskContent === null) return;
       if (conflictDiskContent !== bannerSnapshot) continue;
 
       savedContent = disk;
@@ -1390,11 +2408,12 @@ async function init(): Promise<void> {
   });
   el<HTMLButtonElement>("conflict-keep").addEventListener("click", async () => {
     if (conflictDiskContent === null) return;
-    // Clear the pending state first (this is what lets a save run at all),
-    // then force the write: editor may already equal savedContent if an
-    // autosave flushed just before the conflict was detected, in which
-    // case a plain flushSave() would early-return on !isDirty() and leave
-    // the external version on disk. force guarantees mine reaches disk.
+    // "Save Current": clear the pending state first (this is what lets a
+    // save run at all), then force the write: editor may already equal
+    // savedContent if an autosave flushed just before the conflict was
+    // detected, in which case a plain flushSave() would early-return on
+    // !isDirty() and leave the external version on disk. force guarantees
+    // the current editor content reaches disk.
     // On failure flushSave sets "Save failed" and the editor stays unsaved.
     conflictDiskContent = null;
     conflictBanner.hidden = true;
@@ -1410,15 +2429,22 @@ async function init(): Promise<void> {
     if (!selected || typeof selected !== "string") return;
     try {
       const resolved = await invoke<string>("set_vault", { path: selected });
-      vaultPathEl.textContent = resolved;
+      // Retain the full resolved absolute path for sidebar PDFs; the
+      // element only shows the shortened display form.
+      currentVaultPath = resolved;
+      vaultPathEl.textContent = formatVaultDisplayPath(resolved);
       vaultPathEl.title = resolved;
       currentFilename = null;
+      // The unsupported pane referred to the OLD vault; clear it
+      // explicitly rather than relying on refreshList's stale-entry
+      // cleanup (a same-named relative path may exist in the new vault).
+      clearUnsupportedFile();
       saveGeneration++; // supersede any save still in flight for the old vault
       conflictDiskContent = null;
       conflictBanner.hidden = true;
       await refreshList();
-      const first = notes[0];
-      if (first) await openNote(first.filename);
+      const first = firstNoteEntry(notes);
+      if (first) await openNote(first.relativePath);
     } catch (err) {
       console.error("set_vault failed", err);
       setStatus("Could not change vault folder");
@@ -1440,6 +2466,34 @@ async function init(): Promise<void> {
     });
   });
 
+  // Editor font size: `input` is live visual only (CSS var + slider +
+  // label via applyEditorFontSize, nothing persisted); `change` (drag
+  // release / keyboard commit) persists through the backend, applying
+  // its clamped return value, and rolls slider+label+var back together
+  // on failure. `change` events while a persist is in flight are
+  // ignored (see editorFontSizePersistInFlight) — sequential changes
+  // after completion persist normally, mirroring the accent handler.
+  editorFontSizeSlider.addEventListener("input", () => {
+    applyEditorFontSize(editorFontSizeSlider.valueAsNumber);
+  });
+
+  editorFontSizeSlider.addEventListener("change", async () => {
+    if (editorFontSizePersistInFlight) return;
+    const previousPersisted = persistedEditorFontSize;
+    const current = applyEditorFontSize(editorFontSizeSlider.valueAsNumber);
+    if (current === previousPersisted) return;
+    editorFontSizePersistInFlight = true;
+    try {
+      const applied = await invoke<number>("set_editor_font_size", { fontSize: current });
+      persistedEditorFontSize = applyEditorFontSize(applied);
+    } catch (err) {
+      console.error("set_editor_font_size failed", err);
+      applyEditorFontSize(previousPersisted);
+    } finally {
+      editorFontSizePersistInFlight = false;
+    }
+  });
+
   autostartToggle.addEventListener("change", async () => {
     const enabled = autostartToggle.checked;
     try {
@@ -1449,6 +2503,10 @@ async function init(): Promise<void> {
       console.error("apply_autostart failed", err);
       autostartToggle.checked = !enabled;
     }
+  });
+
+  alwaysOnTopToggle.addEventListener("change", () => {
+    void applyAlwaysOnTop(alwaysOnTopToggle.checked);
   });
 
   // Manual update check only — deliberately no auto-check on startup.
@@ -1464,7 +2522,15 @@ async function init(): Promise<void> {
       void togglePreview();
     } else if (key === "s") {
       e.preventDefault();
-      void flushSave();
+      // During a genuine conflict the banner owns the choice: Ctrl+S must
+      // neither silently do nothing nor force-overwrite the disk version
+      // (only the banner's "Save Current" button may do the latter, via
+      // flushSave({ force: true }) after clearing the conflict).
+      if (conflictDiskContent !== null) {
+        setStatus("Resolve the conflict first");
+      } else {
+        void flushSave();
+      }
     } else if (key === "n") {
       e.preventDefault();
       void createNote();
@@ -1484,13 +2550,16 @@ async function init(): Promise<void> {
   let initial: string | undefined;
   try {
     const lastOpened = await invoke<string | null>("get_last_opened");
-    if (lastOpened && notes.some((n) => n.filename === lastOpened)) {
+    if (
+      lastOpened &&
+      notes.some((n) => n.relativePath === lastOpened && n.kind === "note")
+    ) {
       initial = lastOpened;
     }
   } catch {
     // fall through to the most recent note
   }
-  initial ??= notes[0]?.filename;
+  initial ??= firstNoteEntry(notes)?.relativePath;
   if (initial) await openNote(initial);
 }
 
