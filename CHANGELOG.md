@@ -66,6 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - macOS settings-panel animation on WebKit: the settings panel now
   animates on WKWebView, with a WAAPI fallback where
   `interpolate-size` is unsupported.
+- Preview pane now follows note switches in preview and split modes
+  (it previously stayed stuck showing the previous note in full
+  preview); full preview is remembered when a PDF is opened from
+  preview and restored when a note is opened next. Edit-mode
+  PDF-beside-note behavior is unchanged.
 
 ### Changed
 

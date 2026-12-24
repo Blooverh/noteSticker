@@ -25,6 +25,12 @@ import {
   type ResolvedSettings,
 } from "./lib/notes";
 import { renderPreview } from "./lib/preview";
+import {
+  previewRestoreAfterPdfOnOpen,
+  shouldRestorePreviewAfterPdf,
+  shouldSyncPreviewAfterContentSwap,
+  type PreviewLayoutMode,
+} from "./lib/previewRestore";
 import { classifyExternalChange } from "./lib/externalChange";
 import { detectCheckbox, findTaskCheckboxes } from "./lib/lineCommand";
 import { formatVaultDisplayPath } from "./lib/vaultPath";
@@ -124,11 +130,27 @@ let currentVaultPath = "";
 let unsupportedRelativePath: string | null = null;
 let unsupportedFileName: string | null = null;
 let savedContent = "";
-type PreviewLayout = "edit" | "preview" | "split";
+type PreviewLayout = PreviewLayoutMode;
 let previewLayout: PreviewLayout = "edit";
 // Bumped whenever a preview render starts or the layout changes, so a
 // stale async render can detect it has been superseded and drop itself.
 let previewRenderSeq = 0;
+// Remembered-restore flag, deliberately separate from previewLayout:
+// while a PDF is open the underlying layout stays "edit" (PDF and
+// preview/split are mutually exclusive), but a PDF opened from full
+// preview sets this so that opening a note next closes the PDF and
+// restores full preview. It is captured only when a PDF opens from
+// the no-PDF state (see previewRestoreAfterPdfOnOpen), cleared by
+// every closePdf() (manual closes and preview/split toggles alike),
+// and consumed only in openNote(), which captures it *before*
+// calling closePdf(). closePdf() itself never restores the layout.
+let restorePreviewAfterPdf = false;
+// Bumped on every openNote() entry, mirroring previewRenderSeq /
+// pdfRenderSeq, so a superseded note switch (e.g. rapid A→B→C
+// sidebar clicks whose reads settle out of order) can detect that a
+// fresher open has taken over and drop itself instead of painting
+// stale content or a stale preview restore over it.
+let openNoteSeq = 0;
 
 // Selector for GFM task-list checkboxes in the rendered preview, and
 // the checked state each such checkbox had when it was rendered (or
@@ -359,10 +381,16 @@ function disposePdfDocument(): void {
 // already "edit", and preview/split toggles close the PDF *before*
 // entering their own mode. Keeps closePdf() recursion-free. Closing
 // while PDF-only (no note open) returns to the empty state via
-// syncNotePaneVisibility().
+// syncNotePaneVisibility(). Every close clears the remembered
+// preview-restore flag (manual pane/toolbar closes land in edit
+// layout on the current note; toggle-initiated closes consume it the
+// same way, so no double-restore can follow). The one caller that
+// must restore preview — openNote — captures the flag before calling
+// closePdf() and restores explicitly afterwards.
 function closePdf(): void {
   disposePdfDocument();
   pdfOpen = false;
+  restorePreviewAfterPdf = false;
   pdfZoomFactor = PDF_ZOOM_DEFAULT_FACTOR;
   pdfTitleEl.textContent = "";
   pdfTitleEl.title = "";
@@ -559,8 +587,19 @@ function commitLoadedPdf(loaded: LoadedPdf, path: string): void {
 // syncNotePaneVisibility(), shows the note pane — beside the open note
 // if there is one, or PDF-only if not — without closing/switching the
 // current note. On failure the pane stays open with its status error,
-// exactly as the toolbar flow has always behaved.
+// exactly as the toolbar flow has always behaved. Opening from full
+// preview (and only from the no-PDF state) remembers that preview —
+// the PDF then sits in the underlying "edit" layout in place of the
+// hidden markdown preview, and opening a note restores it; a
+// PDF→PDF replace preserves the flag instead of recapturing it.
+// The toolbar dialog flow reaches here only after a file is picked,
+// so cancelling that dialog still sets no flag and changes nothing.
 async function openPdfFromPath(path: string): Promise<void> {
+  restorePreviewAfterPdf = previewRestoreAfterPdfOnOpen({
+    pdfWasOpen: pdfOpen,
+    layout: previewLayout,
+    remembered: restorePreviewAfterPdf,
+  });
   setPreviewLayout("edit");
   disposePdfDocument();
   presentPdfPane(path);
@@ -1113,12 +1152,29 @@ function renderList() {
 }
 
 async function openNote(relativePath: string): Promise<void> {
+  // Every entry supersedes any still-in-flight earlier open: after each
+  // await below, a stale sequence means a fresher click owns the
+  // editor/preview now and this call must not paint (or restore) over it.
+  const openSeq = ++openNoteSeq;
   if (relativePath === currentFilename) {
     // Already open underneath: if the unsupported pane is showing over
     // it, simply clear that pane and reveal the note — no reload, no
     // dirty-flush, editor remains exactly as it was.
-    if (unsupportedRelativePath !== null) {
-      clearUnsupportedFile();
+    const hadUnsupportedFile = unsupportedRelativePath !== null;
+    if (hadUnsupportedFile) clearUnsupportedFile();
+    // Clicking the current note while a PDF opened from full preview
+    // covers it returns to that note's preview: capture the remembered
+    // flag first (closePdf clears it), close the PDF — which also
+    // bumps pdfRenderSeq, superseding any in-flight PDF load — then
+    // re-enter full preview, re-rendering the still-loaded note. A PDF
+    // opened from edit/split has no flag set, so this path stays a
+    // no-op beside the PDF exactly as before.
+    if (shouldRestorePreviewAfterPdf({ remembered: restorePreviewAfterPdf, pdfOpen })) {
+      closePdf();
+      await enterPreviewLayout("preview");
+      return;
+    }
+    if (hadUnsupportedFile) {
       syncNotePaneVisibility();
       if (previewLayout !== "preview") editorView.focus();
     }
@@ -1127,22 +1183,39 @@ async function openNote(relativePath: string): Promise<void> {
   // Switching away with a conflict pending would have to guess: flushing
   // keeps mine over the disk version, skipping the flush loses typing.
   // Block the switch until the user chooses; neither version is lost.
+  // (Blocked here, the PDF and its remembered-preview flag stay put:
+  // nothing below — including the restore — has run yet.)
   if (conflictDiskContent !== null) {
     setStatus("Resolve the conflict first");
     return;
   }
   if (currentFilename && isDirty()) {
     const ok = await flushSave();
-    if (!ok) return;
+    if (!ok || openSeq !== openNoteSeq) return;
   }
   try {
     const content = await invoke<string>("read_note", { filename: relativePath });
+    if (openSeq !== openNoteSeq) return; // superseded while reading
+    // Capture the preview-restore decision only now, at commit time:
+    // a manual PDF close during the flush/read above cleared the flag
+    // (no restore), while a PDF→PDF replace preserved it. Blocked or
+    // failed opens above never reach here, so the PDF stays open.
+    const restorePreview = shouldRestorePreviewAfterPdf({
+      remembered: restorePreviewAfterPdf,
+      pdfOpen,
+    });
     currentFilename = relativePath;
     clearUnsupportedFile();
     saveGeneration++; // supersede any save still in flight for the old note
     savedContent = content;
     conflictDiskContent = null;
     conflictBanner.hidden = true;
+    // Consumes the remembered flag (closePdf clears it) and supersedes
+    // any in-flight PDF load via pdfRenderSeq. Synchronous with the
+    // setEditorContent below, so no intermediate layout ever paints.
+    // Without the flag the PDF is untouched and the new note simply
+    // loads beside it, exactly as opening from edit mode always did.
+    if (restorePreview) closePdf();
     setEditorContent(content);
     filenameInput.value = noteStemFromRelativePath(relativePath);
     syncNotePaneVisibility(); // exiting PDF-only (if any) schedules a PDF re-render
@@ -1151,6 +1224,19 @@ async function openNote(relativePath: string): Promise<void> {
     setStatus("Saved");
     renderList();
     void invoke("set_last_opened", { filename: relativePath }).catch(() => undefined);
+    // The preview pane must follow the swap in every non-edit layout:
+    // full preview re-renders the new note (the editor listener alone
+    // never re-renders there), split renders it now instead of leaving
+    // the previous note up until the debounce fires, and a restored
+    // preview re-enters full-preview layout first (its underlying
+    // layout was "edit" under the PDF, which refreshPreview alone
+    // would refuse to paint). Edit mode paints nothing, as before.
+    if (restorePreview) {
+      await enterPreviewLayout("preview");
+    } else {
+      await syncPreviewAfterContentSwap();
+    }
+    if (openSeq !== openNoteSeq) return; // superseded while rendering
     if (previewLayout !== "preview") editorView.focus();
   } catch (err) {
     console.error("read_note failed", err);
@@ -1180,7 +1266,9 @@ async function createNote(): Promise<void> {
     await refreshList();
     await openNote(relativePath);
     await refreshList({ keepSelection: true });
-    editorView.focus();
+    // openNote already synced/restored the preview for the new note;
+    // only steal editor focus when the editor is actually showing.
+    if (previewLayout !== "preview") editorView.focus();
   } catch (err) {
     console.error("create_note failed", err);
     setStatus("Could not create note");
@@ -1245,6 +1333,11 @@ async function deleteCurrent(): Promise<void> {
   conflictDiskContent = null;
   conflictBanner.hidden = true;
   setEditorContent("");
+  // The deleted note must not linger in the preview pane while the
+  // list refreshes / the next note opens (openNote re-syncs it then,
+  // and previewRenderSeq drops this render if that happens first);
+  // with no next note this leaves the pane showing the empty editor.
+  void syncPreviewAfterContentSwap();
   await refreshList();
   const next = firstNoteEntry(notes);
   if (next) await openNote(next.relativePath);
@@ -1332,6 +1425,23 @@ async function refreshPreview(): Promise<void> {
   // DOM (DOM APIs only in syncPreviewHeadingFolds) and re-apply any
   // folded sections, so fold state survives every re-render.
   syncPreviewHeadingFolds();
+}
+
+// Re-renders the preview after the editor content was swapped
+// programmatically (note switch, delete-clear, clean external
+// reload, conflict discard-load). setEditorContent() fires the
+// editor listener like a typed edit, but that listener only
+// schedules a debounced re-render in split mode; in full preview
+// mode nothing re-rendered on doc change, so the pane kept showing
+// the previous note. Syncing here makes the pane follow every swap
+// immediately in both non-edit layouts (cancelling the pending
+// split debounce so it does not paint twice) and is a no-op in edit
+// mode. refreshPreview's sequence guard drops superseded renders,
+// so rapid A→B→C swaps only ever paint the last note.
+async function syncPreviewAfterContentSwap(): Promise<void> {
+  if (!shouldSyncPreviewAfterContentSwap(previewLayout)) return;
+  scheduleSplitPreviewRender.cancel();
+  await refreshPreview();
 }
 
 type PreviewHeadingInfo = {
@@ -1593,7 +1703,9 @@ async function enterPreviewLayout(mode: "preview" | "split"): Promise<void> {
 // Preview button / Ctrl+P: edit → preview, preview → edit, split → preview.
 async function togglePreview(): Promise<void> {
   // PDF and preview/split are mutually exclusive: close the PDF first
-  // (closePdf does not touch the preview layout, so no recursion).
+  // (closePdf does not touch the preview layout, so no recursion, and
+  // it clears any remembered preview-restore flag, so entering the
+  // mode below explicitly can never double-restore).
   if (pdfOpen) closePdf();
   if (previewLayout === "preview") {
     setPreviewLayout("edit");
@@ -1605,6 +1717,9 @@ async function togglePreview(): Promise<void> {
 
 // Split button: edit → split, preview → split, split → edit.
 async function toggleSplitPreview(): Promise<void> {
+  // As in togglePreview: closing the PDF first clears any remembered
+  // preview-restore flag, so the explicit mode entry below is the
+  // only layout change (no double-restore).
   if (pdfOpen) closePdf();
   if (previewLayout === "split") {
     setPreviewLayout("edit");
@@ -1663,6 +1778,12 @@ async function handleExternalChange(relativePaths: string[]): Promise<void> {
     setEditorContent(disk);
     updateWordCount();
     setStatus("Updated externally");
+    // Full preview gets no re-render from the editor listener, so the
+    // pane would keep showing the pre-reload content; sync it now
+    // (split syncs immediately too, edit is a no-op, and under a PDF
+    // the underlying layout is "edit" so nothing paints until a
+    // later note-open restores preview and renders fresh then).
+    void syncPreviewAfterContentSwap();
   } else {
     conflictDiskContent = disk;
     conflictBanner.hidden = false;
@@ -2403,6 +2524,10 @@ async function init(): Promise<void> {
       updateWordCount();
       scheduleAutosave.cancel(); // …so cancel AFTER setting the content
       setStatus("Saved");
+      // The preview pane must follow the discard-load too: full
+      // preview is not re-rendered by the editor listener (only split
+      // is, debounced), so sync explicitly (sequence-guarded).
+      void syncPreviewAfterContentSwap();
       return;
     }
   });
