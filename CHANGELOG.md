@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Empty-state welcome in the main pane when no note is open (new vault,
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
+
+## [1.1.1] - 2026-12-24
+
+### Added
+
 - Collapsible persisted sidebar: an 80px rail (magnifier search icon,
   boxed `+`, typed `MD1`/`PDF2`/`CSV1`/`DIR1` labels, gear that expands
   to Settings) with a `«`/`»` toggle, a scoped toggle animation that
