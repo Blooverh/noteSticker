@@ -163,23 +163,3 @@ pub fn build_tray(app: &AppHandle, autostart_enabled: bool) -> tauri::Result<()>
     tray_builder.build(app)?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn instance_label_includes_exe_and_pid() {
-        let label = instance_label(Path::new("notesticker"), 4242);
-        assert!(label.contains("notesticker"), "unexpected label: {label}");
-        assert!(label.contains("pid=4242"), "unexpected label: {label}");
-    }
-
-    #[test]
-    fn tray_id_is_main() {
-        // Must stay "main": that is the id Tauri assigns to the
-        // config-created tray icon when tauri.conf.json sets no tray id,
-        // and remove_existing_tray_icons relies on matching it.
-        assert_eq!(TRAY_ID, "main");
-    }
-}

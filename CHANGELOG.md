@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings vault path shows only the parent and current folder names,
   with the full path in the tooltip.
 - A red pin icon replaces the "Pinned" text badge on pinned notes.
+- Rust tests moved out of `src-tauri/src/` into
+  `src-tauri/tests/<module>_tests.rs`, exercised black-box through the
+  public library API; no user-visible or behaviour change.
 
 ### Removed
 

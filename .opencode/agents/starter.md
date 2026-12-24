@@ -71,27 +71,33 @@ reset the permission block to only the paths that service owns.
 
 ## Skeleton: vault-storage
 
-- Owns: `src-tauri/src/vault.rs`, `src-tauri/tests/vault_*.rs`
+- Owns: `src-tauri/src/vault.rs`, `src-tauri/tests/vault_tests.rs`,
+  `src-tauri/tests/vault_integration.rs`
 - Rules: one pure `.md` file per note (no frontmatter), atomic temp+rename
   writes, strict filename validation (basename, `.md`, no traversal),
   metadata only in the app-data sidecar JSON.
-- Tests: tempdir-based integration tests; never touch the real user vault.
+- Tests: tempdir-based integration tests in
+  `src-tauri/tests/vault_tests.rs` + `src-tauri/tests/vault_integration.rs`;
+  never touch the real user vault.
 
 ## Skeleton: tray-background
 
-- Owns: `src-tauri/src/tray.rs`, `src-tauri/src/shortcuts.rs`, autostart wiring
+- Owns: `src-tauri/src/tray.rs`, `src-tauri/src/shortcuts.rs`, autostart wiring,
+  `src-tauri/tests/tray_tests.rs`, `src-tauri/tests/shortcuts_tests.rs`
 - Rules: closing the window hides to tray (never quits); Quit lives in the
   tray menu only; single-instance; global shortcuts per OS
   (`Ctrl+Alt+N/M` Windows, `Cmd+Opt+N/M` macOS); registration failure non-fatal.
-- Tests: `cargo test`; lifecycle behaviour verified via the PR smoke checklist.
+- Tests: `src-tauri/tests/tray_tests.rs` + `src-tauri/tests/shortcuts_tests.rs`
+  via `cargo test`; lifecycle behaviour verified via the PR smoke checklist.
 
 ## Skeleton: filesystem-watcher
 
-- Owns: `src-tauri/src/watcher.rs`
+- Owns: `src-tauri/src/watcher.rs`, `src-tauri/tests/watcher_tests.rs`
 - Rules: ignore our own atomic-rename writes, debounce event bursts,
   reload clean notes on external edit, prompt on conflict when dirty,
   handle external rename/delete gracefully.
-- Tests: `cargo test` on the event-classification logic; manual external-edit check.
+- Tests: `src-tauri/tests/watcher_tests.rs` via `cargo test` on the
+  event-classification logic; manual external-edit check.
 
 ## Skeleton: editor-preview-export
 
@@ -103,11 +109,13 @@ reset the permission block to only the paths that service owns.
 
 ## Skeleton: settings-window-state
 
-- Owns: `src-tauri/src/settings.rs`, window-state wiring
+- Owns: `src-tauri/src/settings.rs`, window-state wiring,
+  `src-tauri/tests/settings_tests.rs`
 - Rules: settings + sidecar metadata live in the OS app-data dir only,
   vault-path change repoints without moving/deleting old files,
   OS-native paths via Tauri path APIs (never hardcode separators).
-- Tests: `cargo test` against temp app-data dirs.
+- Tests: `src-tauri/tests/settings_tests.rs` via `cargo test` against
+  temp app-data dirs.
 
 ## Skeleton: ci-testing-releases
 
