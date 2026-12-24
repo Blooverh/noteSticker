@@ -28,3 +28,6 @@ NoteSticker/
 
 # Local updater explainer (documents key locations/setup): keep untracked.
 /UPDATER.md
+
+# Local sync-options notes: keep untracked.
+/sync-options.txt
