@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
 
+### Fixed
+
+- Removed the maintainer's personal username from frontend test fixture paths and a source comment (replaced with a generic placeholder); no behaviour change.
+
 ## [1.1.1] - 2026-12-24
 
 ### Added
