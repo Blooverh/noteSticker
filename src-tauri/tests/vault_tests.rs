@@ -5,9 +5,11 @@
 use std::fs;
 
 use notesticker_lib::vault::{
-    create_note, delete_note, derive_title, import_note, list_notes, load_metadata, read_note,
-    read_pdf_file, rename_note, save_metadata, validate_filename, validate_relative_entry_path,
+    create_file, create_note, delete_note, derive_title, import_note, is_supported_text_extension,
+    list_notes, load_metadata, read_note, read_pdf_file, rename_note, save_metadata,
+    supported_file_types, validate_filename, validate_relative_entry_path,
     validate_relative_note_path, write_note, Metadata, NoteMeta, MAX_PDF_SIZE_BYTES,
+    SUPPORTED_TEXT_FILE_TYPES,
 };
 
 fn temp_vault() -> tempfile::TempDir {
@@ -15,15 +17,59 @@ fn temp_vault() -> tempfile::TempDir {
 }
 
 #[test]
-fn validate_rejects_traversal_and_non_md() {
+fn validate_rejects_traversal_and_unsupported_extensions() {
     assert!(validate_filename("../evil.md").is_err());
     assert!(validate_filename("a/b.md").is_err());
     assert!(validate_filename("a\\b.md").is_err());
-    assert!(validate_filename("note.txt").is_err());
+    assert!(validate_filename("note.csv").is_err());
+    assert!(validate_filename("note.pdf").is_err());
+    assert!(validate_filename("note").is_err());
     assert!(validate_filename("").is_err());
     assert!(validate_filename(".md").is_err());
     assert_eq!(validate_filename("ok note.md").unwrap(), "ok note.md");
     assert_eq!(validate_filename("UPPER.MD").unwrap(), "UPPER.MD");
+    assert_eq!(validate_filename("note.txt").unwrap(), "note.txt");
+    assert_eq!(validate_filename("NOTE.TXT").unwrap(), "NOTE.TXT");
+    assert_eq!(validate_filename("  spaced.txt  ").unwrap(), "spaced.txt");
+
+    let err = validate_filename("note.csv").unwrap_err();
+    assert!(err.contains("unsupported file type"), "unexpected: {err}");
+    assert!(
+        err.contains(".md") && err.contains(".txt"),
+        "error should list supported extensions: {err}"
+    );
+}
+
+#[test]
+fn supported_file_types_registry_is_ordered_and_serializable() {
+    let options = supported_file_types();
+    let extensions: Vec<_> = options.iter().map(|o| o.extension.as_str()).collect();
+    let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(extensions, vec!["md", "txt"]);
+    assert_eq!(labels, vec!["Markdown", "Plain text"]);
+
+    // The runtime list is derived from the single registry constant.
+    let from_const: Vec<_> = SUPPORTED_TEXT_FILE_TYPES
+        .iter()
+        .map(|(ext, label)| (ext.to_string(), label.to_string()))
+        .collect();
+    let from_options: Vec<_> = options
+        .iter()
+        .map(|o| (o.extension.clone(), o.label.clone()))
+        .collect();
+    assert_eq!(from_options, from_const);
+
+    assert_eq!(
+        serde_json::to_string(&options).unwrap(),
+        r#"[{"extension":"md","label":"Markdown"},{"extension":"txt","label":"Plain text"}]"#
+    );
+
+    for supported in ["md", "MD", "Md", "txt", "TXT", "Txt"] {
+        assert!(is_supported_text_extension(supported), "{supported}");
+    }
+    for unsupported in ["pdf", "csv", "", "markdown", "text"] {
+        assert!(!is_supported_text_extension(unsupported), "{unsupported}");
+    }
 }
 
 #[test]
@@ -72,6 +118,101 @@ fn rename_and_delete() {
     assert!(rename_note(dir.path(), &other, "My note.md").is_err());
     delete_note(dir.path(), "My note.md").unwrap();
     assert!(!dir.path().join("My note.md").exists());
+}
+
+#[test]
+fn create_file_creates_empty_supported_files_and_refuses_overwrite() {
+    let dir = temp_vault();
+    let vault = dir.path().join("new-vault");
+
+    // The vault directory is created if needed.
+    assert_eq!(create_file(&vault, "note.md").unwrap(), "note.md");
+    assert_eq!(read_note(&vault, "note.md").unwrap(), "");
+    assert_eq!(create_file(&vault, "todo.txt").unwrap(), "todo.txt");
+    assert_eq!(read_note(&vault, "todo.txt").unwrap(), "");
+    assert!(vault.join("note.md").exists());
+    assert!(vault.join("todo.txt").exists());
+
+    // Existing files are never overwritten.
+    write_note(&vault, "todo.txt", "keep me").unwrap();
+    let err = create_file(&vault, "todo.txt").unwrap_err();
+    assert!(err.contains("already exists"), "unexpected: {err}");
+    assert_eq!(read_note(&vault, "todo.txt").unwrap(), "keep me");
+
+    write_note(&vault, "taken.txt", "keep").unwrap();
+    let err = create_file(&vault, "taken.txt").unwrap_err();
+    assert_eq!(err, "a file named taken.txt already exists");
+
+    // No atomic-write temp files are left behind.
+    let mut names: Vec<_> = fs::read_dir(&vault)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["note.md", "taken.txt", "todo.txt"]);
+}
+
+#[test]
+fn create_file_rejects_unsupported_and_unsafe_names() {
+    let dir = temp_vault();
+    let vault = dir.path();
+    for bad in [
+        "note.csv",
+        "note.pdf",
+        "note",
+        "sub/note.txt",
+        "../evil.txt",
+        "a\\b.txt",
+        ".txt",
+        "",
+    ] {
+        assert!(
+            create_file(vault, bad).is_err(),
+            "expected rejection: {bad:?}"
+        );
+    }
+    assert_eq!(fs::read_dir(vault).unwrap().count(), 0);
+}
+
+#[test]
+fn txt_note_roundtrip_list_rename_delete() {
+    let dir = temp_vault();
+    let vault = dir.path();
+
+    write_note(vault, "Projects\\todo.txt", "buy milk\n").unwrap();
+    assert_eq!(read_note(vault, "Projects/todo.txt").unwrap(), "buy milk\n");
+    write_note(vault, "Projects/todo.txt", "buy eggs\n").unwrap();
+    assert_eq!(read_note(vault, "Projects/todo.txt").unwrap(), "buy eggs\n");
+
+    let mut meta = Metadata::default();
+    meta.notes.insert(
+        "Projects/todo.txt".into(),
+        NoteMeta {
+            pinned: true,
+            color: None,
+        },
+    );
+    let notes = list_notes(vault, &meta).unwrap();
+    let txt = notes
+        .iter()
+        .find(|n| n.relative_path == "Projects/todo.txt")
+        .expect("txt note listed");
+    assert_eq!(txt.kind, "note");
+    assert_eq!(txt.extension, "txt");
+    assert_eq!(txt.filename, "todo.txt");
+    assert_eq!(txt.title, "todo");
+    assert_eq!(txt.snippet, "buy eggs");
+    assert!(txt.pinned, "pinned lookup is by relative path");
+
+    let renamed = rename_note(vault, "Projects/todo.txt", "Done.TXT").unwrap();
+    assert_eq!(renamed, "Projects/Done.TXT");
+    assert!(vault.join("Projects").join("Done.TXT").exists());
+    assert!(!vault.join("Projects").join("todo.txt").exists());
+    assert_eq!(read_note(vault, "Projects/Done.TXT").unwrap(), "buy eggs\n");
+
+    delete_note(vault, "Projects/Done.TXT").unwrap();
+    assert!(!vault.join("Projects").join("Done.TXT").exists());
 }
 
 #[test]
@@ -291,6 +432,14 @@ fn validate_relative_note_path_accepts_and_rejects() {
         validate_relative_note_path("Projects/My note.MD").unwrap(),
         "Projects/My note.MD"
     );
+    assert_eq!(
+        validate_relative_note_path("a/note.txt").unwrap(),
+        "a/note.txt"
+    );
+    assert_eq!(
+        validate_relative_note_path("Projects/Todo.TXT").unwrap(),
+        "Projects/Todo.TXT"
+    );
     for bad in [
         "../evil.md",
         "a/../../evil.md",
@@ -301,7 +450,9 @@ fn validate_relative_note_path_accepts_and_rejects() {
         "C:evil.md",
         "a//b.md",
         ".hidden/note.md",
-        "a/note.txt",
+        "a/note.csv",
+        "a/note.pdf",
+        "a/note",
         "a/.md",
         "",
         "   ",
@@ -368,6 +519,7 @@ fn recursive_listing_includes_dirs_files_and_skips_hidden() {
     let nested = projects.join("Nested");
     fs::create_dir_all(&nested).unwrap();
     fs::write(projects.join("idea.md"), "# Idea\n\nidea body").unwrap();
+    fs::write(projects.join("todo.txt"), "# Todo\n\ntxt body").unwrap();
     fs::write(projects.join("report.pdf"), b"%PDF-fake").unwrap();
     fs::write(projects.join("data.csv"), "a,b").unwrap();
     fs::write(projects.join("README"), "extensionless").unwrap();
@@ -412,6 +564,7 @@ fn recursive_listing_includes_dirs_files_and_skips_hidden() {
             "Projects/data.csv",
             "Projects/idea.md",
             "Projects/report.pdf",
+            "Projects/todo.txt",
             "root.md",
         ]
     );
@@ -441,6 +594,14 @@ fn recursive_listing_includes_dirs_files_and_skips_hidden() {
     assert_eq!(idea.title, "idea");
     assert_eq!(idea.snippet, "idea body");
     assert!(idea.pinned, "pinned lookup is by relative path");
+
+    let todo = by_relative("Projects/todo.txt");
+    assert_eq!(todo.kind, "note");
+    assert_eq!(todo.extension, "txt");
+    assert_eq!(todo.filename, "todo.txt");
+    assert_eq!(todo.title, "todo");
+    assert_eq!(todo.snippet, "txt body");
+    assert!(!todo.pinned);
 
     let report = by_relative("Projects/report.pdf");
     assert_eq!(report.kind, "pdf");
