@@ -60,16 +60,16 @@ describe("toPdfBytes", () => {
 
 describe("pdfBasename", () => {
   it("handles Windows paths", () => {
-    expect(pdfBasename("C:\\Users\\diogo\\report.pdf")).toBe("report.pdf");
+    expect(pdfBasename("C:\\Users\\user\\report.pdf")).toBe("report.pdf");
     expect(pdfBasename("\\\\server\\share\\a b.pdf")).toBe("a b.pdf");
   });
 
   it("handles POSIX paths", () => {
-    expect(pdfBasename("/home/diogo/report.pdf")).toBe("report.pdf");
+    expect(pdfBasename("/home/user/report.pdf")).toBe("report.pdf");
   });
 
   it("handles mixed separators", () => {
-    expect(pdfBasename("C:\\Users/diogo\\papers/report.pdf")).toBe(
+    expect(pdfBasename("C:\\Users/user\\papers/report.pdf")).toBe(
       "report.pdf",
     );
   });
@@ -80,7 +80,7 @@ describe("pdfBasename", () => {
 
   it("ignores trailing separators", () => {
     expect(pdfBasename("C:\\folder\\")).toBe("folder");
-    expect(pdfBasename("/home/diogo/")).toBe("diogo");
+    expect(pdfBasename("/home/user/")).toBe("user");
   });
 
   it("returns empty string when there is no usable segment", () => {

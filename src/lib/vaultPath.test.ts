@@ -3,13 +3,13 @@ import { formatVaultDisplayPath } from "./vaultPath";
 
 describe("formatVaultDisplayPath", () => {
   it("shows only parent + current for a deep Windows path", () => {
-    expect(formatVaultDisplayPath("C:\\Users\\diogo\\Documents\\NoteSticker")).toBe(
+    expect(formatVaultDisplayPath("C:\\Users\\user\\Documents\\NoteSticker")).toBe(
       "Documents\\NoteSticker",
     );
   });
 
   it("ignores a trailing backslash on a Windows path", () => {
-    expect(formatVaultDisplayPath("C:\\Users\\diogo\\Documents\\NoteSticker\\")).toBe(
+    expect(formatVaultDisplayPath("C:\\Users\\user\\Documents\\NoteSticker\\")).toBe(
       "Documents\\NoteSticker",
     );
   });
@@ -53,10 +53,10 @@ describe("formatVaultDisplayPath", () => {
   it("picks the separator style from the input for mixed separators", () => {
     // Contains a backslash, so the join uses `\` even though one
     // separator in the input was `/`; segment text is unchanged.
-    expect(formatVaultDisplayPath("C:\\Users/diogo\\Documents/NoteSticker")).toBe(
+    expect(formatVaultDisplayPath("C:\\Users/user\\Documents/NoteSticker")).toBe(
       "Documents\\NoteSticker",
     );
-    expect(formatVaultDisplayPath("C:/Users/diogo/Documents/NoteSticker")).toBe(
+    expect(formatVaultDisplayPath("C:/Users/user/Documents/NoteSticker")).toBe(
       "Documents/NoteSticker",
     );
   });

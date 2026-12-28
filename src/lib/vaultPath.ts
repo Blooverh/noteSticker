@@ -1,7 +1,7 @@
 /**
  * Short display form for the vault directory shown in Settings: only the
  * current directory and its parent (e.g. `Documents\NoteSticker` for a
- * vault at `C:\Users\diogo\Documents\NoteSticker`).
+ * vault at `C:\Users\user\Documents\NoteSticker`).
  *
  * This is display-only — the full resolved vault path remains stored
  * backend-side and in the element's `title` tooltip.
