@@ -92,11 +92,11 @@
           id="new-note"
           class="primary-btn"
           type="button"
-          aria-label="New note"
-          title="New note"
+          aria-label="New file"
+          title="New file"
         >
           <span class="new-note-plus" aria-hidden="true">+</span>
-          <span class="new-note-label">New note</span>
+          <span class="new-note-label">New file</span>
         </button>
 
         <nav id="note-list" aria-label="Notes"></nav>
@@ -182,52 +182,80 @@
                 <input
                   type="range"
                   id="editor-font-size"
+                  class="editor-font-size-slider"
                   min="10"
                   max="20"
                   step="1"
                   value="15"
                   aria-label="Editor and preview font size"
                 />
-                <span id="editor-font-size-value">15px</span>
+                <span id="editor-font-size-value" class="editor-font-size-value">15px</span>
               </div>
             </div>
-            <div class="vault-row">
-              <span class="setting-label">Vault folder</span>
-              <span id="vault-path" class="vault-path" title=""></span>
-            </div>
-            <div class="settings-row">
-              <button id="change-vault" type="button">Change folder…</button>
-              <button id="open-vault" type="button">Open folder</button>
-            </div>
             <label class="checkbox-row">
-              <input id="autostart-toggle" type="checkbox" />
+              <input id="autostart-toggle" class="autostart-toggle" type="checkbox" />
               Launch at login
             </label>
             <label class="checkbox-row">
-              <input id="always-on-top-toggle" type="checkbox" />
+              <input id="always-on-top-toggle" class="always-on-top-toggle" type="checkbox" />
               Keep window above all others
             </label>
             <div class="update-setting">
               <span class="setting-label">App updates</span>
               <div class="settings-row">
-                <button id="check-for-updates" type="button">
+                <button id="check-for-updates" class="check-for-updates-btn" type="button">
                   Check for updates
                 </button>
-                <button id="install-update" type="button" hidden>
+                <button id="install-update" class="install-update-btn" type="button" hidden>
                   Install update
                 </button>
               </div>
               <p
                 id="update-status"
-                class="hint"
+                class="hint update-status"
                 role="status"
                 aria-live="polite"
               ></p>
             </div>
-            <p class="hint">
-              Global shortcuts: show/hide and new-note work from anywhere
-              (see tray menu).
-            </p>
+            <div class="vault-setting">
+              <span class="setting-label">Vault</span>
+              <div class="settings-row">
+                <button type="button" class="create-vault-btn">
+                  Create new vault…
+                </button>
+              </div>
+            </div>
+            <button
+              id="advanced-options-open"
+              class="advanced-options-open-btn"
+              type="button"
+            >
+              <svg
+                class="advanced-options-open-icon"
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <line x1="21" x2="14" y1="4" y2="4" />
+                <line x1="10" x2="3" y1="4" y2="4" />
+                <line x1="21" x2="12" y1="12" y2="12" />
+                <line x1="8" x2="3" y1="12" y2="12" />
+                <line x1="21" x2="16" y1="20" y2="20" />
+                <line x1="12" x2="3" y1="20" y2="20" />
+                <line x1="14" x2="14" y1="2" y2="6" />
+                <line x1="8" x2="8" y1="10" y2="14" />
+                <line x1="16" x2="16" y1="18" y2="22" />
+              </svg>
+              <span>Advanced Options</span>
+            </button>
           </div>
         </details>
       </aside>
@@ -502,13 +530,18 @@
           <div id="statusbar">
             <span id="word-count">0 words</span>
             <span class="spacer"></span>
-            <span>Ctrl/Cmd+P preview · Ctrl/Cmd+S save · Ctrl/Cmd+N new note · Ctrl/Cmd+L select line / toggle checkbox</span>
+            <a
+              id="statusbar-commands-link"
+              class="statusbar-link"
+              href="#"
+              title="View commands and shortcuts"
+            >Commands</a>
           </div>
         </div>
         <section id="empty-state" hidden>
           <h2 id="empty-state-title">No notes yet</h2>
           <p id="empty-state-message">
-            Create your first note, import an existing Markdown file into this
+            Create your first file, import an existing Markdown file into this
             vault, or open a PDF from your computer to view it for this session.
           </p>
           <div class="empty-options">
@@ -532,8 +565,8 @@
                 <path d="M9 10h6" />
                 <path d="M12 7v6" />
               </svg>
-              <span class="empty-option-label">Create new note</span>
-              <span class="empty-option-desc">Start with a blank note</span>
+              <span class="empty-option-label">Create new file</span>
+              <span class="empty-option-desc">Markdown or plain text</span>
             </button>
             <button id="empty-import" class="empty-option" type="button">
               <svg
@@ -589,6 +622,466 @@
           </p>
         </section>
       </main>
+    </div>
+    <div id="new-file-modal" class="modal-backdrop" hidden>
+      <div
+        id="new-file-dialog"
+        class="modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-file-title"
+        aria-describedby="new-file-description"
+      >
+        <h2 id="new-file-title">New file</h2>
+        <p id="new-file-description" class="modal-description">
+          Choose a file name and the type of file to create.
+        </p>
+        <form id="new-file-form" novalidate>
+          <div class="modal-field">
+            <label class="modal-label" for="new-file-name">File name</label>
+            <input
+              id="new-file-name"
+              type="text"
+              placeholder="Untitled"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="modal-field">
+            <label class="modal-label" for="new-file-type">File type</label>
+            <select id="new-file-type" disabled></select>
+          </div>
+          <p id="new-file-error" class="modal-error" role="alert" hidden></p>
+          <div class="modal-actions">
+            <button id="new-file-cancel" type="button">Cancel</button>
+            <button id="new-file-create" class="primary-btn" type="submit" disabled>
+              Create
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+    <div id="advanced-options-modal" class="modal-backdrop" hidden>
+      <div
+        id="advanced-options-dialog"
+        class="modal-dialog advanced-options-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="advanced-options-title"
+        aria-describedby="advanced-options-description"
+      >
+        <header class="advanced-options-header">
+          <div class="advanced-options-heading">
+            <h2 id="advanced-options-title">Advanced Options</h2>
+            <p id="advanced-options-description" class="modal-description">
+              All NoteSticker settings, shortcuts, and app information in one place.
+            </p>
+          </div>
+          <button
+            id="advanced-options-close"
+            class="advanced-options-close"
+            type="button"
+            aria-label="Close advanced options"
+            title="Close"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </header>
+        <div class="advanced-options-body">
+          <nav
+            id="advanced-options-nav"
+            class="advanced-options-nav"
+            role="tablist"
+            aria-label="Settings categories"
+            aria-orientation="vertical"
+          ></nav>
+          <div id="advanced-options-content" class="advanced-options-content">
+            <section
+              id="advanced-pane-appearance"
+              class="advanced-options-pane"
+              data-settings-pane="appearance"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-appearance"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">Appearance</h3>
+                <p class="advanced-options-pane-description">
+                  Customize how NoteSticker looks. Changes apply immediately and
+                  are remembered for next time.
+                </p>
+              </div>
+              <div class="settings-card">
+                <div class="accent-setting">
+                  <span class="setting-label" id="advanced-accent-label">App color</span>
+                  <div
+                    class="accent-swatches"
+                    role="group"
+                    aria-labelledby="advanced-accent-label"
+                  >
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="yellow"
+                      aria-pressed="true"
+                      aria-label="Yellow"
+                      title="Yellow"
+                    ></button>
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="blue"
+                      aria-pressed="false"
+                      aria-label="Blue"
+                      title="Blue"
+                    ></button>
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="green"
+                      aria-pressed="false"
+                      aria-label="Green"
+                      title="Green"
+                    ></button>
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="purple"
+                      aria-pressed="false"
+                      aria-label="Purple"
+                      title="Purple"
+                    ></button>
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="rose"
+                      aria-pressed="false"
+                      aria-label="Rose"
+                      title="Rose"
+                    ></button>
+                    <button
+                      type="button"
+                      class="accent-swatch"
+                      data-accent-theme="teal"
+                      aria-pressed="false"
+                      aria-label="Teal"
+                      title="Teal"
+                    ></button>
+                  </div>
+                  <p class="hint">
+                    Accent color for highlights, primary buttons, and focus rings.
+                  </p>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="editor-font-size-setting">
+                  <label class="setting-label" for="advanced-editor-font-size">
+                    Editor font size
+                  </label>
+                  <div class="settings-row editor-font-size-row">
+                    <input
+                      type="range"
+                      id="advanced-editor-font-size"
+                      class="editor-font-size-slider"
+                      min="10"
+                      max="20"
+                      step="1"
+                      value="15"
+                      aria-label="Editor and preview font size"
+                    />
+                    <span class="editor-font-size-value">15px</span>
+                  </div>
+                  <p class="hint">
+                    Text size for the Markdown editor and preview (10–20 px).
+                  </p>
+                </div>
+              </div>
+            </section>
+            <section
+              id="advanced-pane-vault"
+              class="advanced-options-pane"
+              data-settings-pane="vault"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-vault"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">Vault &amp; Storage</h3>
+                <p class="advanced-options-pane-description">
+                  Every note is a plain Markdown file in your vault folder, saved
+                  exactly as you typed it.
+                </p>
+              </div>
+              <div class="settings-card">
+                <span class="setting-label">Vault folder</span>
+                <span class="vault-path" title=""></span>
+                <div class="settings-row">
+                  <button type="button" class="change-vault-btn">Change folder…</button>
+                  <button type="button" class="open-vault-btn">Open folder</button>
+                  <button type="button" class="create-vault-btn">
+                    Create new vault…
+                  </button>
+                </div>
+                <p class="hint">
+                  Hover the folder name to see its full path. Changing the vault
+                  switches NoteSticker to the notes in the new folder.
+                </p>
+              </div>
+            </section>
+            <section
+              id="advanced-pane-window"
+              class="advanced-options-pane"
+              data-settings-pane="window"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-window"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">Window &amp; Startup</h3>
+                <p class="advanced-options-pane-description">
+                  Control how NoteSticker starts and how its window behaves.
+                </p>
+              </div>
+              <div class="settings-card">
+                <label class="checkbox-row advanced-checkbox-row">
+                  <input type="checkbox" class="autostart-toggle" />
+                  <span class="checkbox-copy">
+                    <span class="checkbox-label">Launch at login</span>
+                    <span class="checkbox-description">
+                      Start NoteSticker in the tray when you sign in.
+                    </span>
+                  </span>
+                </label>
+                <label class="checkbox-row advanced-checkbox-row">
+                  <input type="checkbox" class="always-on-top-toggle" />
+                  <span class="checkbox-copy">
+                    <span class="checkbox-label">Keep window above all others</span>
+                    <span class="checkbox-description">
+                      Keep NoteSticker on top of other windows. The always-on-top
+                      button in the toolbar stays in sync with this option.
+                    </span>
+                  </span>
+                </label>
+                <p class="hint">
+                  Closing the window hides NoteSticker to the tray. Use “Quit
+                  NoteSticker” in the tray menu to exit completely.
+                </p>
+              </div>
+            </section>
+            <section
+              id="advanced-pane-commands"
+              class="advanced-options-pane"
+              data-settings-pane="commands"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-commands"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">Commands &amp; Shortcuts</h3>
+                <p class="advanced-options-pane-description">
+                  Keyboard shortcuts, global hotkeys, and tray menu actions
+                  available in NoteSticker.
+                </p>
+              </div>
+              <div id="advanced-commands-groups" class="command-groups"></div>
+            </section>
+            <section
+              id="advanced-pane-updates"
+              class="advanced-options-pane"
+              data-settings-pane="updates"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-updates"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">Updates</h3>
+                <p class="advanced-options-pane-description">
+                  Check for new NoteSticker releases and install them when
+                  available. Updates are checked only when you ask.
+                </p>
+              </div>
+              <div class="settings-card">
+                <span class="setting-label">App updates</span>
+                <div class="settings-row">
+                  <button type="button" class="check-for-updates-btn">
+                    Check for updates
+                  </button>
+                  <button type="button" class="install-update-btn" hidden>
+                    Install update
+                  </button>
+                </div>
+                <p
+                  class="hint update-status"
+                  role="status"
+                  aria-live="polite"
+                ></p>
+              </div>
+            </section>
+            <section
+              id="advanced-pane-about"
+              class="advanced-options-pane"
+              data-settings-pane="about"
+              role="tabpanel"
+              aria-labelledby="advanced-tab-about"
+              hidden
+            >
+              <div class="advanced-options-pane-header">
+                <h3 class="advanced-options-pane-title">About NoteSticker</h3>
+                <p class="advanced-options-pane-description">
+                  A tray-resident, local-first Markdown notes app.
+                </p>
+              </div>
+              <div class="settings-card">
+                <div class="about-app-row">
+                  <span class="about-logo" aria-hidden="true"></span>
+                  <div>
+                    <div class="about-app-name">NoteSticker</div>
+                    <div id="advanced-about-version" class="about-version">
+                      Version …
+                    </div>
+                  </div>
+                </div>
+                <p class="hint">
+                  Notes live as plain Markdown (.md) files in your vault folder —
+                  sync them, back them up, or open them in any other editor.
+                </p>
+              </div>
+              <div class="settings-card">
+                <span class="setting-label">More to come</span>
+                <p class="hint">
+                  New settings and options will appear in this dialog as they are
+                  added to NoteSticker.
+                </p>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+    <aside
+      id="update-notification"
+      class="update-notification"
+      role="dialog"
+      aria-labelledby="update-notification-title"
+      aria-describedby="update-notification-message"
+      hidden
+    >
+      <div class="update-notification-header">
+        <span class="update-notification-icon" aria-hidden="true">
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            focusable="false"
+          >
+            <path d="M12 3v12" />
+            <path d="m7 10 5 5 5-5" />
+            <path d="M5 21h14" />
+          </svg>
+        </span>
+        <div class="update-notification-heading">
+          <h2 id="update-notification-title" class="update-notification-title">
+            Update available
+          </h2>
+          <p id="update-notification-message" class="update-notification-message"></p>
+        </div>
+        <button
+          id="update-notification-close"
+          class="update-notification-close"
+          type="button"
+          aria-label="Dismiss update notification"
+          title="Dismiss"
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M18 6 6 18" />
+            <path d="m6 6 12 12" />
+          </svg>
+        </button>
+      </div>
+      <p
+        id="update-notification-status"
+        class="update-notification-status"
+        role="status"
+        aria-live="polite"
+      ></p>
+      <div class="update-notification-actions">
+        <button id="update-notification-dismiss" type="button">Later</button>
+        <button
+          id="update-notification-install"
+          class="primary-btn"
+          type="button"
+        >
+          Download &amp; Install
+        </button>
+      </div>
+    </aside>
+    <div id="new-vault-modal" class="modal-backdrop new-vault-backdrop" hidden>
+      <div
+        id="new-vault-dialog"
+        class="modal-dialog new-vault-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="new-vault-title"
+        aria-describedby="new-vault-description"
+      >
+        <h2 id="new-vault-title">Create new vault</h2>
+        <p id="new-vault-description" class="modal-description">
+          Choose a name for the new vault folder. It will be created inside:
+          <span id="new-vault-parent-path" class="new-vault-parent-path"></span>
+        </p>
+        <form id="new-vault-form" novalidate>
+          <div class="modal-field">
+            <label class="modal-label" for="new-vault-name">Vault folder name</label>
+            <input
+              id="new-vault-name"
+              type="text"
+              value="NoteSticker"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <p id="new-vault-error" class="modal-error" role="alert" hidden></p>
+          <div class="modal-actions">
+            <button id="new-vault-cancel" type="button">Cancel</button>
+            <button id="new-vault-create" class="primary-btn" type="submit">
+              Create
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

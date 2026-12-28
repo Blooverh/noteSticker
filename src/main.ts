@@ -24,6 +24,12 @@ import {
   type NoteSummary,
   type ResolvedSettings,
 } from "./lib/notes";
+import {
+  buildNewFileName,
+  formatFileTypeLabel,
+  parseFileTypeOptions,
+  type FileTypeOption,
+} from "./lib/fileTypes";
 import { renderPreview } from "./lib/preview";
 import {
   previewRestoreAfterPdfOnOpen,
@@ -33,12 +39,26 @@ import {
 } from "./lib/previewRestore";
 import { classifyExternalChange } from "./lib/externalChange";
 import { detectCheckbox, findTaskCheckboxes } from "./lib/lineCommand";
-import { formatVaultDisplayPath } from "./lib/vaultPath";
+import {
+  formatVaultDisplayPath,
+  normalizeVaultFolderName,
+} from "./lib/vaultPath";
 import {
   downloadProgressText,
   formatUpdateAvailableText,
+  formatUpdateNotificationMessage,
   formatUpToDateText,
+  shouldShowUpdateNotification,
 } from "./lib/updates";
+import {
+  DEFAULT_SETTINGS_CATEGORY,
+  SETTINGS_CATEGORIES,
+  resolveCategoryNavigation,
+  resolveCommandGroups,
+  type SettingsCategoryIcon,
+  type SettingsCategoryId,
+  type ShortcutPlatform,
+} from "./lib/settingsCatalog";
 import {
   PDF_PANE_DEFAULT_PERCENT,
   PDF_PANE_MAX_PERCENT,
@@ -72,12 +92,32 @@ const previewEl = el<HTMLElement>("preview");
 const editorEl = el<HTMLElement>("editor");
 const conflictBanner = el<HTMLElement>("conflict-banner");
 const wordCountEl = el<HTMLElement>("word-count");
-const vaultPathEl = el<HTMLElement>("vault-path");
-const autostartToggle = el<HTMLInputElement>("autostart-toggle");
-const alwaysOnTopToggle = el<HTMLInputElement>("always-on-top-toggle");
-const checkForUpdatesBtn = el<HTMLButtonElement>("check-for-updates");
-const installUpdateBtn = el<HTMLButtonElement>("install-update");
-const updateStatusEl = el<HTMLElement>("update-status");
+// Shared controls exist twice: once in the settings panel and once in
+// the Advanced Options modal. They are wired and synced through classes
+// (never duplicated ids) so both copies always mirror each other.
+const vaultPathEls = Array.from(document.querySelectorAll<HTMLElement>(".vault-path"));
+const autostartToggles = Array.from(
+  document.querySelectorAll<HTMLInputElement>(".autostart-toggle"),
+);
+const alwaysOnTopToggles = Array.from(
+  document.querySelectorAll<HTMLInputElement>(".always-on-top-toggle"),
+);
+const checkForUpdatesBtns = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".check-for-updates-btn"),
+);
+const installUpdateBtns = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".install-update-btn"),
+);
+const updateStatusEls = Array.from(document.querySelectorAll<HTMLElement>(".update-status"));
+const createVaultBtns = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".create-vault-btn"),
+);
+const updateNotificationEl = el<HTMLElement>("update-notification");
+const updateNotificationMessageEl = el<HTMLElement>("update-notification-message");
+const updateNotificationStatusEl = el<HTMLElement>("update-notification-status");
+const updateNotificationInstallBtn = el<HTMLButtonElement>("update-notification-install");
+const updateNotificationDismissBtn = el<HTMLButtonElement>("update-notification-dismiss");
+const updateNotificationCloseBtn = el<HTMLButtonElement>("update-notification-close");
 const pinNoteBtn = el<HTMLButtonElement>("pin-note");
 const previewToggleBtn = el<HTMLButtonElement>("preview-toggle");
 const splitToggleBtn = el<HTMLButtonElement>("split-preview-toggle");
@@ -91,6 +131,21 @@ const unsupportedStateMessageEl = el<HTMLElement>("unsupported-state-message");
 const emptyCreateBtn = el<HTMLButtonElement>("empty-create");
 const emptyImportBtn = el<HTMLButtonElement>("empty-import");
 const emptyPdfBtn = el<HTMLButtonElement>("empty-pdf");
+const newNoteBtn = el<HTMLButtonElement>("new-note");
+const newFileModal = el<HTMLElement>("new-file-modal");
+const newFileForm = el<HTMLFormElement>("new-file-form");
+const newFileNameInput = el<HTMLInputElement>("new-file-name");
+const newFileTypeSelect = el<HTMLSelectElement>("new-file-type");
+const newFileErrorEl = el<HTMLElement>("new-file-error");
+const newFileCancelBtn = el<HTMLButtonElement>("new-file-cancel");
+const newFileCreateBtn = el<HTMLButtonElement>("new-file-create");
+const newVaultModal = el<HTMLElement>("new-vault-modal");
+const newVaultForm = el<HTMLFormElement>("new-vault-form");
+const newVaultParentPathEl = el<HTMLElement>("new-vault-parent-path");
+const newVaultNameInput = el<HTMLInputElement>("new-vault-name");
+const newVaultErrorEl = el<HTMLElement>("new-vault-error");
+const newVaultCancelBtn = el<HTMLButtonElement>("new-vault-cancel");
+const newVaultCreateBtn = el<HTMLButtonElement>("new-vault-create");
 const alwaysOnTopBtn = el<HTMLButtonElement>("always-on-top");
 const pdfToggleBtn = el<HTMLButtonElement>("pdf-toggle");
 const pdfResizerEl = el<HTMLElement>("pdf-resizer");
@@ -109,8 +164,23 @@ const sidebarToggleBtn = el<HTMLButtonElement>("sidebar-toggle");
 const searchToggleBtn = el<HTMLButtonElement>("search-toggle");
 const settingsPanel = el<HTMLDetailsElement>("settings-panel");
 const accentSwatches = document.querySelectorAll<HTMLButtonElement>(".accent-swatch");
-const editorFontSizeSlider = el<HTMLInputElement>("editor-font-size");
-const editorFontSizeValueEl = el<HTMLElement>("editor-font-size-value");
+const editorFontSizeSliders = Array.from(
+  document.querySelectorAll<HTMLInputElement>(".editor-font-size-slider"),
+);
+const editorFontSizeValueEls = Array.from(
+  document.querySelectorAll<HTMLElement>(".editor-font-size-value"),
+);
+const advancedOptionsOpenBtn = el<HTMLButtonElement>("advanced-options-open");
+const advancedOptionsModal = el<HTMLElement>("advanced-options-modal");
+const advancedOptionsCloseBtn = el<HTMLButtonElement>("advanced-options-close");
+const settingsCategoryNav = el<HTMLElement>("advanced-options-nav");
+const settingsContentEl = el<HTMLElement>("advanced-options-content");
+const settingsPanes = Array.from(
+  document.querySelectorAll<HTMLElement>("[data-settings-pane]"),
+);
+const commandGroupsEl = el<HTMLElement>("advanced-commands-groups");
+const aboutVersionEl = el<HTMLElement>("advanced-about-version");
+const statusbarCommandsLink = el<HTMLAnchorElement>("statusbar-commands-link");
 
 let notes: NoteSummary[] = [];
 // Vault-RELATIVE path (forward slashes) of the open note — the unique
@@ -121,8 +191,8 @@ let notes: NoteSummary[] = [];
 let currentFilename: string | null = null;
 // Full absolute vault path of THIS window (from get_settings / the
 // resolved set_vault return), retained verbatim — never read back from
-// the shortened #vault-path display text. Used only to build absolute
-// paths for sidebar PDFs.
+// the shortened .vault-path display text in Advanced Options. Used only
+// to build absolute paths for sidebar PDFs.
 let currentVaultPath = "";
 // Unsupported-file pane state: vault-relative path + basename of the
 // clicked `file` entry while its pane is showing. Visibility itself is
@@ -200,6 +270,7 @@ let pdfJsPromise: Promise<PdfJsModule> | null = null;
 let pdfOnlyVisible = false;
 
 let alwaysOnTop = false;
+let autostartEnabled = false;
 let conflictDiskContent: string | null = null;
 // Bumped by decisions that supersede an in-flight save (conflict load,
 // note switch, clean external reload, delete, vault change). A save that
@@ -227,22 +298,58 @@ let persistedEditorFontSize = 15;
 // completion persist normally.
 let editorFontSizePersistInFlight = false;
 
-// --- In-app updater state (manual check only; no startup auto-check). ---
+// --- New file modal state ---
+// Supported types are fetched lazily on first open and cached; failed
+// fetches are not cached so the next open retries.
+let supportedFileTypes: FileTypeOption[] | null = null;
+let supportedFileTypesRequest: Promise<FileTypeOption[]> | null = null;
+let newFileModalSeq = 0;
+let newFileSubmitting = false;
+let newFileModalOpener: HTMLElement | null = null;
+
+// --- Create new vault modal state ---
+let newVaultModalSeq = 0;
+let newVaultSubmitting = false;
+let newVaultModalOpener: HTMLElement | null = null;
+let newVaultParentPath = "";
+let newVaultPickerOpen = false;
+
+// --- In-app updater state (manual checks + silent startup check). ---
 // Holds the Update announced by the last successful check, so the Install
-// button can downloadAndInstall it later. The Rust-side resource is closed
-// when a new check supersedes it (see checkForUpdates).
+// buttons can downloadAndInstall it later. The Rust-side resource is closed
+// when a new check supersedes it (see runUpdateCheck).
 let pendingUpdate: Update | null = null;
 let updateCheckInFlight = false;
 let updateInstallInFlight = false;
+// Session-level state for the lower-right update notification.
+// `offered` latches only when the silent startup check finds an available
+// update (manual checks never raise the notification); `dismissed` hides
+// it for the rest of the session without clearing pendingUpdate, so the
+// Settings / Advanced Options Install buttons keep working.
+let updateNotificationOffered = false;
+let updateNotificationDismissed = false;
 
 /** Basename of a vault-relative path (forward slashes; backslashes tolerated). */
 function entryBasename(relativePath: string): string {
   return relativePath.split(/[\\/]/).pop() ?? relativePath;
 }
 
-/** Basename without a trailing `.md` — the rename input shows only this stem. */
+/** Lowercase extension of a note path without the dot; defaults to "md". */
+function noteExtensionFromRelativePath(relativePath: string): string {
+  const base = entryBasename(relativePath);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "md";
+  const extension = base.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]+$/.test(extension) ? extension : "md";
+}
+
+/** Basename without its actual trailing extension — the rename input shows only this stem. */
 function noteStemFromRelativePath(relativePath: string): string {
-  return entryBasename(relativePath).replace(/\.md$/i, "");
+  const base = entryBasename(relativePath);
+  const suffix = `.${noteExtensionFromRelativePath(relativePath)}`;
+  return base.toLowerCase().endsWith(suffix)
+    ? base.slice(0, -suffix.length)
+    : base;
 }
 
 /** Absolute path for a vault entry: current vault (trailing separators
@@ -273,8 +380,12 @@ function applyAccentTheme(theme: unknown): AccentTheme {
 function applyEditorFontSize(size: unknown): number {
   const normalized = normalizeEditorFontSize(size);
   document.documentElement.style.setProperty("--editor-font-size", `${normalized}px`);
-  editorFontSizeSlider.value = String(normalized);
-  editorFontSizeValueEl.textContent = `${normalized}px`;
+  editorFontSizeSliders.forEach((slider) => {
+    slider.value = String(normalized);
+  });
+  editorFontSizeValueEls.forEach((label) => {
+    label.textContent = `${normalized}px`;
+  });
   return normalized;
 }
 
@@ -980,11 +1091,11 @@ function syncEmptyState(): void {
   if (notes.length === 0) {
     emptyStateTitleEl.textContent = "No notes yet";
     emptyStateMessageEl.textContent =
-      "Create your first note, import an existing Markdown file into this vault, or open a PDF from your computer to view it for this session.";
+      "Create your first file, import an existing Markdown file into this vault, or open a PDF from your computer to view it for this session.";
   } else {
     emptyStateTitleEl.textContent = "No note open";
     emptyStateMessageEl.textContent =
-      "Select a note from the list, or create a new one. You can also import an existing Markdown file or open a PDF from your computer to view it for this session.";
+      "Select a file from the list, or create a new one. You can also import an existing Markdown file or open a PDF from your computer to view it for this session.";
   }
 }
 
@@ -1025,9 +1136,11 @@ async function refreshList(opts: { keepSelection?: boolean } = {}): Promise<void
   if (!opts.keepSelection) syncNotePaneVisibility();
 }
 
-/** Small meta badge for non-note entries: DIR, sanitized uppercase
- *  extension, or FILE when extensionless. */
+/** Small meta badge shown for every entry: MD for notes, DIR for
+ *  directories, PDF for PDFs, otherwise the sanitized uppercase
+ *  extension or FILE when extensionless. */
 function entryTypeBadgeLabel(entry: NoteSummary): string {
+  if (entry.kind === "note") return "MD";
   if (entry.kind === "directory") return "DIR";
   const sanitized = (entry.extension ?? "")
     .toUpperCase()
@@ -1093,21 +1206,15 @@ function renderList() {
     title.className = "note-title";
     title.textContent = entry.title;
 
-    const snippet = document.createElement("span");
-    snippet.className = "note-snippet";
-    snippet.textContent = entry.snippet;
-
     const meta = document.createElement("span");
     meta.className = "note-meta";
     const date = document.createElement("span");
     date.textContent = formatModified(entry.modified);
     meta.appendChild(date);
-    if (entry.kind !== "note") {
-      const badge = document.createElement("span");
-      badge.className = "entry-type-badge";
-      badge.textContent = entryTypeBadgeLabel(entry);
-      meta.appendChild(badge);
-    }
+    const badge = document.createElement("span");
+    badge.className = "entry-type-badge";
+    badge.textContent = entryTypeBadgeLabel(entry);
+    meta.appendChild(badge);
     if (isPinned) {
       const icon = document.createElement("span");
       icon.className = "pinned-icon";
@@ -1144,7 +1251,6 @@ function renderList() {
     }
 
     btn.append(title);
-    if (entry.snippet) btn.append(snippet);
     btn.append(meta);
     btn.addEventListener("click", () => void handleEntryClick(entry));
     noteListEl.appendChild(btn);
@@ -1252,6 +1358,647 @@ function updatePinButton() {
   pinNoteBtn.title = pinned ? "Unpin this note" : "Pin this note to the top of the list";
 }
 
+// --- New file modal flow ---
+
+function errorDetailText(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "string" && err) return err;
+  return "";
+}
+
+function setNewFileError(message: string | null): void {
+  newFileErrorEl.textContent = message ?? "";
+  newFileErrorEl.hidden = message === null;
+}
+
+function setNewFileBusy(busy: boolean): void {
+  newFileSubmitting = busy;
+  newFileCreateBtn.disabled =
+    busy || supportedFileTypes === null || supportedFileTypes.length === 0;
+  newFileCancelBtn.disabled = busy;
+  newFileCreateBtn.textContent = busy ? "Creating…" : "Create";
+}
+
+function resetNewFileForm(): void {
+  newFileSubmitting = false;
+  newFileNameInput.value = "";
+  newFileTypeSelect.textContent = "";
+  newFileTypeSelect.disabled = true;
+  newFileCancelBtn.disabled = false;
+  newFileCreateBtn.disabled = true;
+  newFileCreateBtn.textContent = "Create";
+  setNewFileError(null);
+}
+
+function populateFileTypeSelect(options: FileTypeOption[]): void {
+  newFileTypeSelect.textContent = "";
+  for (const option of options) {
+    const opt = document.createElement("option");
+    opt.value = option.extension;
+    opt.textContent = formatFileTypeLabel(option);
+    newFileTypeSelect.appendChild(opt);
+  }
+  newFileTypeSelect.disabled = options.length === 0;
+  if (options.length > 0) newFileTypeSelect.value = options[0].extension;
+  setNewFileBusy(false);
+  setNewFileError(null);
+}
+
+function loadSupportedFileTypes(): Promise<FileTypeOption[]> {
+  if (!supportedFileTypesRequest) {
+    supportedFileTypesRequest = invoke<unknown>("supported_file_types")
+      .then((result) => {
+        const options = parseFileTypeOptions(result);
+        if (options.length === 0) {
+          throw new Error("No supported file types are available.");
+        }
+        supportedFileTypes = options;
+        return options;
+      })
+      .finally(() => {
+        supportedFileTypesRequest = null;
+      });
+  }
+  return supportedFileTypesRequest;
+}
+
+function isVisibleElement(element: HTMLElement | null): element is HTMLElement {
+  return (
+    element !== null &&
+    element.isConnected &&
+    !element.closest("[hidden]") &&
+    element.getClientRects().length > 0
+  );
+}
+
+function restoreFocusAfterModal(opener: HTMLElement | null): void {
+  if (isVisibleElement(opener)) {
+    opener.focus();
+    return;
+  }
+  if (!notePaneEl.hidden && previewLayout !== "preview") {
+    editorView.focus();
+    return;
+  }
+  newNoteBtn.focus();
+}
+
+async function openNewFileModal(opener?: HTMLElement): Promise<void> {
+  if (conflictDiskContent !== null) {
+    setStatus("Resolve the conflict first");
+    return;
+  }
+  if (!advancedOptionsModal.hidden) return;
+  if (!newFileModal.hidden) return;
+  const active = document.activeElement;
+  newFileModalOpener =
+    opener ?? (active instanceof HTMLElement ? active : null);
+  newFileModalSeq++;
+  const seq = newFileModalSeq;
+  resetNewFileForm();
+  newFileModal.hidden = false;
+  newFileNameInput.focus();
+  if (supportedFileTypes) {
+    populateFileTypeSelect(supportedFileTypes);
+    return;
+  }
+  try {
+    const options = await loadSupportedFileTypes();
+    if (newFileModal.hidden || seq !== newFileModalSeq) return;
+    populateFileTypeSelect(options);
+  } catch (err) {
+    console.error("supported_file_types failed", err);
+    if (newFileModal.hidden || seq !== newFileModalSeq) return;
+    const detail = errorDetailText(err);
+    setNewFileError(
+      detail ? `Could not load file types: ${detail}` : "Could not load file types.",
+    );
+    newFileTypeSelect.disabled = true;
+    newFileCreateBtn.disabled = true;
+  }
+}
+
+function closeNewFileModal(opts: { restoreFocus?: boolean } = {}): void {
+  if (newFileModal.hidden) return;
+  newFileModal.hidden = true;
+  newFileModalSeq++;
+  resetNewFileForm();
+  const opener = newFileModalOpener;
+  newFileModalOpener = null;
+  if (opts.restoreFocus !== false) restoreFocusAfterModal(opener);
+}
+
+function trapNewFileModalFocus(event: KeyboardEvent): void {
+  const focusable = Array.from(
+    newFileModal.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter(isVisibleElement);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  const inside = active instanceof Node && newFileModal.contains(active);
+  if (event.shiftKey) {
+    if (!inside || active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function submitNewFileModal(): Promise<void> {
+  if (newFileModal.hidden || newFileSubmitting) return;
+  if (conflictDiskContent !== null) {
+    setNewFileError("Resolve the conflict first");
+    setStatus("Resolve the conflict first");
+    return;
+  }
+  const options = supportedFileTypes;
+  const extension = newFileTypeSelect.value;
+  if (!options || !extension || newFileTypeSelect.disabled) {
+    setNewFileError("File types are not available. Close and reopen this dialog.");
+    return;
+  }
+  const safeName = buildNewFileName(newFileNameInput.value, extension, options);
+  if (!safeName) {
+    setNewFileError("Enter a valid file name.");
+    newFileNameInput.focus();
+    return;
+  }
+  setNewFileError(null);
+  const seq = newFileModalSeq;
+  setNewFileBusy(true);
+  if (currentFilename && isDirty()) {
+    const saved = await flushSave();
+    if (newFileModal.hidden || seq !== newFileModalSeq) return;
+    if (!saved) {
+      setNewFileBusy(false);
+      setNewFileError(
+        conflictDiskContent !== null
+          ? "Resolve the conflict first"
+          : "Could not save the current note. Try again.",
+      );
+      return;
+    }
+  }
+  if (conflictDiskContent !== null) {
+    setNewFileBusy(false);
+    setNewFileError("Resolve the conflict first");
+    return;
+  }
+  let relativePath: string;
+  try {
+    relativePath = await invoke<string>("create_file", { filename: safeName });
+  } catch (err) {
+    console.error("create_file failed", err);
+    setNewFileBusy(false);
+    const detail = errorDetailText(err);
+    setNewFileError(detail || "Could not create file.");
+    return;
+  }
+  const opener = newFileModalOpener;
+  newFileSubmitting = false;
+  closeNewFileModal({ restoreFocus: false });
+  clearUnsupportedFile();
+  currentFilename = null; // force openNote to run for the new file
+  await refreshList();
+  await openNote(relativePath);
+  await refreshList({ keepSelection: true });
+  // openNote already synced/restored the preview for the new note;
+  // only steal editor focus when the editor is actually showing.
+  if (previewLayout !== "preview") editorView.focus();
+  else restoreFocusAfterModal(opener);
+}
+
+// --- Create new vault modal flow ---
+
+function setNewVaultError(message: string | null): void {
+  newVaultErrorEl.textContent = message ?? "";
+  newVaultErrorEl.hidden = message === null;
+}
+
+function setNewVaultBusy(busy: boolean): void {
+  newVaultSubmitting = busy;
+  newVaultNameInput.disabled = busy;
+  newVaultCreateBtn.disabled = busy;
+  newVaultCancelBtn.disabled = busy;
+  newVaultCreateBtn.textContent = busy ? "Creating…" : "Create";
+}
+
+function restoreFocusAfterNewVaultModal(opener: HTMLElement | null): void {
+  if (isVisibleElement(opener)) {
+    opener.focus();
+    return;
+  }
+  if (!advancedOptionsModal.hidden) {
+    focusAdvancedOptionsDialog();
+    return;
+  }
+  restoreFocusAfterModal(opener);
+}
+
+function openNewVaultModal(parentPath: string, opener?: HTMLElement): void {
+  if (!newVaultModal.hidden) return;
+  const active = document.activeElement;
+  newVaultModalOpener =
+    opener ?? (active instanceof HTMLElement ? active : null);
+  newVaultParentPath = parentPath;
+  newVaultModalSeq++;
+  newVaultSubmitting = false;
+  newVaultNameInput.value = "NoteSticker";
+  newVaultNameInput.disabled = false;
+  newVaultCreateBtn.disabled = false;
+  newVaultCancelBtn.disabled = false;
+  newVaultCreateBtn.textContent = "Create";
+  setNewVaultError(null);
+  newVaultParentPathEl.textContent = parentPath;
+  newVaultParentPathEl.title = parentPath;
+  newVaultModal.hidden = false;
+  newVaultNameInput.focus();
+  newVaultNameInput.select();
+}
+
+function closeNewVaultModal(opts: { restoreFocus?: boolean } = {}): void {
+  if (newVaultModal.hidden) return;
+  newVaultModal.hidden = true;
+  newVaultModalSeq++;
+  newVaultSubmitting = false;
+  newVaultParentPath = "";
+  const opener = newVaultModalOpener;
+  newVaultModalOpener = null;
+  if (opts.restoreFocus !== false) restoreFocusAfterNewVaultModal(opener);
+}
+
+function trapNewVaultModalFocus(event: KeyboardEvent): void {
+  const focusable = Array.from(
+    newVaultModal.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter(isVisibleElement);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  const inside = active instanceof Node && newVaultModal.contains(active);
+  if (event.shiftKey) {
+    if (!inside || active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+async function startCreateVaultFlow(opener: HTMLElement): Promise<void> {
+  if (newVaultPickerOpen || !newVaultModal.hidden) return;
+  newVaultPickerOpen = true;
+  let selected: unknown;
+  try {
+    selected = await openDialog({
+      directory: true,
+      multiple: false,
+      title: "Choose a folder for your new vault",
+    });
+  } catch (err) {
+    console.error("Choose new vault folder dialog failed", err);
+    newVaultPickerOpen = false;
+    setStatus("Could not open folder picker");
+    return;
+  }
+  newVaultPickerOpen = false;
+  if (typeof selected !== "string" || !selected) return; // picker cancelled
+  openNewVaultModal(selected, opener);
+}
+
+async function submitNewVaultModal(): Promise<void> {
+  if (newVaultModal.hidden || newVaultSubmitting) return;
+  const parentPath = newVaultParentPath;
+  if (!parentPath) return;
+  const name = normalizeVaultFolderName(newVaultNameInput.value);
+  if (name === null) {
+    setNewVaultError(
+      "Enter a valid folder name (no slashes, reserved characters, or trailing dots; 100 characters max).",
+    );
+    newVaultNameInput.focus();
+    newVaultNameInput.select();
+    return;
+  }
+  setNewVaultError(null);
+  const seq = newVaultModalSeq;
+  setNewVaultBusy(true);
+  let resolved: string;
+  try {
+    resolved = await invoke<string>("create_vault", { parentPath, name });
+  } catch (err) {
+    console.error("create_vault failed", err);
+    if (newVaultModal.hidden || seq !== newVaultModalSeq) return;
+    setNewVaultBusy(false);
+    const detail = errorDetailText(err);
+    setNewVaultError(detail || "Could not create vault.");
+    newVaultNameInput.focus();
+    return;
+  }
+  if (newVaultModal.hidden || seq !== newVaultModalSeq) return;
+  const opener = newVaultModalOpener;
+  closeNewVaultModal({ restoreFocus: false });
+  await applyVaultSwitch(resolved);
+  setStatus("New vault created");
+  if (advancedOptionsModal.hidden) restoreFocusAfterNewVaultModal(opener);
+}
+
+// --- Advanced Options modal ---
+// Organizes every existing setting plus a read-only commands reference
+// in one dialog. The category sidebar is generated from the pure catalog
+// in src/lib/settingsCatalog.ts; each category's pane lives in index.html
+// with a matching [data-settings-pane] attribute. Controls inside the
+// modal are real controls wired to the same single-writer apply/render
+// helpers as the inline settings panel (see the shared-class refs above).
+
+const SETTINGS_CATEGORY_ICONS: Record<SettingsCategoryIcon, string> = {
+  appearance:
+    '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+  vault:
+    '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  window:
+    '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
+  commands:
+    '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01"/><path d="M10 8h.01"/><path d="M14 8h.01"/><path d="M18 8h.01"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/><path d="M7 16h10"/>',
+  updates:
+    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  about:
+    '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+};
+
+let settingsTabs: HTMLButtonElement[] = [];
+let activeSettingsCategory: SettingsCategoryId = DEFAULT_SETTINGS_CATEGORY;
+let advancedOptionsOpener: HTMLElement | null = null;
+let aboutVersionLoaded = false;
+let aboutVersionLoading = false;
+
+function detectShortcutPlatform(): ShortcutPlatform {
+  const platform = `${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`;
+  return /mac/i.test(platform) ? "macos" : "other";
+}
+
+function createSettingsCategoryIcon(icon: SettingsCategoryIcon): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.classList.add("advanced-options-tab-icon");
+  // Static, trusted icon markup from the constant map above (never user input).
+  svg.innerHTML = SETTINGS_CATEGORY_ICONS[icon];
+  return svg;
+}
+
+function buildSettingsCategoryTabs(): void {
+  settingsCategoryNav.textContent = "";
+  settingsTabs = [];
+  for (const category of SETTINGS_CATEGORIES) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.id = `advanced-tab-${category.id}`;
+    tab.className = "advanced-options-tab";
+    tab.dataset.settingsCategory = category.id;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", "false");
+    tab.setAttribute("aria-controls", `advanced-pane-${category.id}`);
+    tab.tabIndex = -1;
+    tab.appendChild(createSettingsCategoryIcon(category.icon));
+    const label = document.createElement("span");
+    label.className = "advanced-options-tab-label";
+    label.textContent = category.label;
+    tab.appendChild(label);
+    tab.addEventListener("click", () => selectSettingsCategory(category.id));
+    settingsCategoryNav.appendChild(tab);
+    settingsTabs.push(tab);
+  }
+}
+
+function selectSettingsCategory(
+  id: SettingsCategoryId,
+  opts: { focusTab?: boolean } = {},
+): void {
+  activeSettingsCategory = id;
+  for (const tab of settingsTabs) {
+    const selected = tab.dataset.settingsCategory === id;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    if (selected && opts.focusTab === true) tab.focus();
+  }
+  for (const pane of settingsPanes) {
+    pane.hidden = pane.dataset.settingsPane !== id;
+  }
+  settingsContentEl.scrollTop = 0;
+}
+
+function focusAdvancedOptionsDialog(): void {
+  const activeTab =
+    settingsTabs.find((tab) => tab.dataset.settingsCategory === activeSettingsCategory) ??
+    settingsTabs[0];
+  if (activeTab) activeTab.focus();
+  else advancedOptionsCloseBtn.focus();
+}
+
+function openAdvancedOptionsModal(
+  opener?: HTMLElement,
+  categoryId?: SettingsCategoryId,
+): void {
+  if (!newFileModal.hidden) return;
+  if (!advancedOptionsModal.hidden) return;
+  const active = document.activeElement;
+  advancedOptionsOpener = opener ?? (active instanceof HTMLElement ? active : null);
+  advancedOptionsModal.hidden = false;
+  // Callers can target a specific category (e.g. the statusbar Commands
+  // link); without one, keep the last-selected category as before.
+  selectSettingsCategory(categoryId ?? activeSettingsCategory);
+  void loadAboutVersion();
+  focusAdvancedOptionsDialog();
+}
+
+function closeAdvancedOptionsModal(opts: { restoreFocus?: boolean } = {}): void {
+  if (advancedOptionsModal.hidden) return;
+  advancedOptionsModal.hidden = true;
+  const opener = advancedOptionsOpener;
+  advancedOptionsOpener = null;
+  if (opts.restoreFocus !== false) restoreFocusAfterModal(opener);
+}
+
+function isTabbableElement(element: HTMLElement): boolean {
+  if (!isVisibleElement(element)) return false;
+  if (element.tabIndex < 0) return false;
+  if (
+    (element instanceof HTMLButtonElement ||
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLTextAreaElement) &&
+    element.disabled
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function trapAdvancedOptionsFocus(event: KeyboardEvent): void {
+  // Roving tabindex on the category tabs means plain querySelector order
+  // would include tabindex="-1" tabs; filter by actual tabbability so the
+  // trap wraps correctly even for panes without their own controls.
+  const focusable = Array.from(
+    advancedOptionsModal.querySelectorAll<HTMLElement>(
+      "button, input, select, textarea, a[href], [tabindex]",
+    ),
+  ).filter(isTabbableElement);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  const inside = active instanceof Node && advancedOptionsModal.contains(active);
+  if (event.shiftKey) {
+    if (!inside || active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (!inside || active === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function renderCommandReference(): void {
+  commandGroupsEl.textContent = "";
+  const groups = resolveCommandGroups(detectShortcutPlatform());
+  for (const group of groups) {
+    const groupEl = document.createElement("section");
+    groupEl.className = "command-group";
+
+    const heading = document.createElement("h4");
+    heading.className = "command-group-title";
+    heading.textContent = group.title;
+    groupEl.appendChild(heading);
+
+    if (group.description) {
+      const description = document.createElement("p");
+      description.className = "hint command-group-description";
+      description.textContent = group.description;
+      groupEl.appendChild(description);
+    }
+
+    const list = document.createElement("ul");
+    list.className = "command-list";
+    for (const command of group.commands) {
+      const item = document.createElement("li");
+      item.className = "command-item";
+
+      const copy = document.createElement("div");
+      copy.className = "command-copy";
+      const label = document.createElement("span");
+      label.className = "command-label";
+      label.textContent = command.label;
+      copy.appendChild(label);
+      if (command.description) {
+        const description = document.createElement("span");
+        description.className = "command-description";
+        description.textContent = command.description;
+        copy.appendChild(description);
+      }
+      item.appendChild(copy);
+
+      if (command.keys.length > 0) {
+        const keys = document.createElement("span");
+        keys.className = "command-keys";
+        command.keys.forEach((keyLabel, index) => {
+          if (index > 0) {
+            const separator = document.createElement("span");
+            separator.className = "command-key-separator";
+            separator.setAttribute("aria-hidden", "true");
+            separator.textContent = "+";
+            keys.appendChild(separator);
+          }
+          const kbd = document.createElement("kbd");
+          kbd.textContent = keyLabel;
+          keys.appendChild(kbd);
+        });
+        item.appendChild(keys);
+      }
+
+      list.appendChild(item);
+    }
+    groupEl.appendChild(list);
+    commandGroupsEl.appendChild(groupEl);
+  }
+}
+
+async function loadAboutVersion(): Promise<void> {
+  if (aboutVersionLoaded || aboutVersionLoading) return;
+  aboutVersionLoading = true;
+  try {
+    const version = await getCurrentAppVersionBestEffort();
+    if (version) {
+      aboutVersionLoaded = true;
+      aboutVersionEl.textContent = `Version ${version}`;
+    } else {
+      aboutVersionEl.textContent = "Version unavailable";
+    }
+  } finally {
+    aboutVersionLoading = false;
+  }
+}
+
+function initAdvancedOptionsModal(): void {
+  buildSettingsCategoryTabs();
+  renderCommandReference();
+  selectSettingsCategory(activeSettingsCategory);
+
+  advancedOptionsOpenBtn.addEventListener("click", () =>
+    openAdvancedOptionsModal(advancedOptionsOpenBtn),
+  );
+  advancedOptionsCloseBtn.addEventListener("click", () => closeAdvancedOptionsModal());
+  advancedOptionsModal.addEventListener("click", (e) => {
+    if (e.target === advancedOptionsModal) closeAdvancedOptionsModal();
+  });
+  settingsCategoryNav.addEventListener("keydown", (e) => {
+    const target =
+      e.target instanceof Element
+        ? e.target.closest<HTMLButtonElement>(".advanced-options-tab")
+        : null;
+    if (!target) return;
+    const currentIndex = settingsTabs.indexOf(target);
+    if (currentIndex < 0) return;
+    const nextIndex = resolveCategoryNavigation(currentIndex, e.key, settingsTabs.length);
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextTab = settingsTabs[nextIndex];
+    const nextCategory = SETTINGS_CATEGORIES.find(
+      (category) => category.id === nextTab.dataset.settingsCategory,
+    );
+    if (!nextCategory) return;
+    selectSettingsCategory(nextCategory.id, { focusTab: true });
+  });
+}
+
 async function createNote(): Promise<void> {
   if (conflictDiskContent !== null) {
     setStatus("Resolve the conflict first");
@@ -1354,7 +2101,10 @@ async function renameCurrent(): Promise<void> {
     setStatus("Resolve the conflict first");
     return;
   }
-  const safe = toSafeFilename(filenameInput.value);
+  const safe = toSafeFilename(
+    filenameInput.value,
+    noteExtensionFromRelativePath(currentFilename),
+  );
   if (!safe) {
     filenameInput.value = noteStemFromRelativePath(currentFilename);
     setStatus("Invalid file name");
@@ -1796,7 +2546,56 @@ async function handleExternalChange(relativePaths: string[]): Promise<void> {
 }
 
 function setUpdateStatus(text: string): void {
-  updateStatusEl.textContent = text;
+  updateStatusEls.forEach((statusEl) => {
+    statusEl.textContent = text;
+  });
+}
+
+// Install progress/errors update both the Settings/Advanced Options
+// status lines and the notification's own status line (when the install
+// was started from the notification it is already visible; when started
+// from Settings the hidden line just stays in sync for a later re-show).
+function setUpdateInstallStatus(text: string): void {
+  setUpdateStatus(text);
+  updateNotificationStatusEl.textContent = text;
+}
+
+// Mirrors the updater state onto every copy of the update controls
+// (inline settings panel + Advanced Options modal) and onto the
+// lower-right startup notification: Check buttons disable while a
+// check/install is running, Install buttons are shown only while an
+// update is pending and enabled only when idle, and the notification is
+// visible only for a pending update announced by the startup check that
+// the user has not dismissed.
+function syncUpdateUi(): void {
+  const busy = updateCheckInFlight || updateInstallInFlight;
+  const hasPending = pendingUpdate !== null;
+  checkForUpdatesBtns.forEach((btn) => {
+    btn.disabled = busy;
+  });
+  installUpdateBtns.forEach((btn) => {
+    btn.hidden = !hasPending;
+    btn.disabled = busy || !hasPending;
+  });
+  const showNotification = shouldShowUpdateNotification({
+    hasPendingUpdate: hasPending,
+    announcedByStartup: updateNotificationOffered,
+    dismissed: updateNotificationDismissed,
+  });
+  updateNotificationEl.hidden = !showNotification;
+  updateNotificationInstallBtn.disabled = busy || !hasPending;
+  updateNotificationInstallBtn.textContent = updateInstallInFlight
+    ? "Installing…"
+    : "Download & Install";
+}
+
+// "Later"/close/Escape: hide the notification for the rest of this
+// session without clearing pendingUpdate (Settings / Advanced Options
+// keep offering the install). Session-level, so syncs never re-show it.
+function dismissUpdateNotification(): void {
+  if (updateNotificationDismissed) return;
+  updateNotificationDismissed = true;
+  syncUpdateUi();
 }
 
 // Best-effort current app version for status messages: outside the Tauri
@@ -1810,17 +2609,24 @@ async function getCurrentAppVersionBestEffort(): Promise<string | null> {
   }
 }
 
-async function checkForUpdates(): Promise<void> {
+type UpdateCheckMode = "manual" | "startup";
+
+// Shared update-check flow for manual checks and the silent startup
+// check. Both share pendingUpdate / the in-flight guards / syncUpdateUi,
+// so overlapping checks or installs never race. "startup" suppresses
+// every message until an update is actually available (no "Checking…",
+// no up-to-date/error text); "manual" narrates the full flow as before.
+async function runUpdateCheck(mode: UpdateCheckMode): Promise<void> {
   if (updateCheckInFlight || updateInstallInFlight) return;
   updateCheckInFlight = true;
-  checkForUpdatesBtn.disabled = true;
-  installUpdateBtn.disabled = true;
-  installUpdateBtn.hidden = true;
-  setUpdateStatus("Checking for updates…");
   // Supersede any announcement from a previous check: release its
   // Rust-side resource before asking again.
   const previousUpdate = pendingUpdate;
   pendingUpdate = null;
+  syncUpdateUi();
+  if (mode === "manual") {
+    setUpdateStatus("Checking for updates…");
+  }
   if (previousUpdate) {
     try {
       await previousUpdate.close();
@@ -1831,29 +2637,55 @@ async function checkForUpdates(): Promise<void> {
   try {
     const update = await check();
     if (!update) {
-      const currentVersion = await getCurrentAppVersionBestEffort();
-      setUpdateStatus(formatUpToDateText(currentVersion));
+      if (mode === "manual") {
+        const currentVersion = await getCurrentAppVersionBestEffort();
+        setUpdateStatus(formatUpToDateText(currentVersion));
+      }
       return;
     }
     pendingUpdate = update;
+    if (mode === "startup") {
+      updateNotificationOffered = true;
+    }
     let currentVersion: string | null = update.currentVersion;
     if (!currentVersion?.trim()) {
       currentVersion = await getCurrentAppVersionBestEffort();
     }
+    updateNotificationMessageEl.textContent = formatUpdateNotificationMessage({
+      version: update.version,
+      currentVersion,
+    });
+    updateNotificationStatusEl.textContent = "";
     setUpdateStatus(
       formatUpdateAvailableText({ version: update.version, currentVersion }),
     );
-    installUpdateBtn.hidden = false;
+    syncUpdateUi();
   } catch (err) {
     console.error("update check failed", err);
     pendingUpdate = null;
-    installUpdateBtn.hidden = true;
-    setUpdateStatus("Could not check for updates. Try again later.");
+    syncUpdateUi();
+    if (mode === "manual") {
+      setUpdateStatus("Could not check for updates. Try again later.");
+    }
   } finally {
     updateCheckInFlight = false;
-    checkForUpdatesBtn.disabled = false;
-    installUpdateBtn.disabled = pendingUpdate === null;
+    syncUpdateUi();
   }
+}
+
+async function checkForUpdates(): Promise<void> {
+  await runUpdateCheck("manual");
+}
+
+// Silent startup check: deferred with a zero-delay timer after init()
+// finishes loading settings/list/initial note, so it never delays
+// startup. Only an available update surfaces anything (the lower-right
+// notification + Settings/Advanced Options install controls); no-update
+// and offline/error outcomes stay silent (errors go to console only).
+function checkForUpdatesOnStartup(): void {
+  window.setTimeout(() => {
+    void runUpdateCheck("startup");
+  }, 0);
 }
 
 async function installPendingUpdate(): Promise<void> {
@@ -1861,8 +2693,7 @@ async function installPendingUpdate(): Promise<void> {
   const update = pendingUpdate;
   if (!update) return;
   updateInstallInFlight = true;
-  checkForUpdatesBtn.disabled = true;
-  installUpdateBtn.disabled = true;
+  syncUpdateUi();
   try {
     // Protect user data before anything is downloaded or the app restarts:
     // a pending external-edit conflict owns the disk version until the
@@ -1870,13 +2701,13 @@ async function installPendingUpdate(): Promise<void> {
     // guards as note switching). Aborting leaves pendingUpdate in place
     // so the user can retry once the note is saved/resolved.
     if (conflictDiskContent !== null) {
-      setUpdateStatus("Resolve the conflict first");
+      setUpdateInstallStatus("Resolve the conflict first");
       return;
     }
     if (isDirty()) {
       const flushed = await flushSave();
       if (!flushed) {
-        setUpdateStatus("Could not save before installing the update.");
+        setUpdateInstallStatus("Could not save before installing the update.");
         return;
       }
     }
@@ -1887,37 +2718,39 @@ async function installPendingUpdate(): Promise<void> {
         switch (event.event) {
           case "Started":
             totalBytes = event.data.contentLength ?? null;
-            setUpdateStatus(downloadProgressText(downloadedBytes, totalBytes));
+            setUpdateInstallStatus(downloadProgressText(downloadedBytes, totalBytes));
             break;
           case "Progress":
             downloadedBytes += event.data.chunkLength;
-            setUpdateStatus(downloadProgressText(downloadedBytes, totalBytes));
+            setUpdateInstallStatus(downloadProgressText(downloadedBytes, totalBytes));
             break;
           case "Finished":
-            setUpdateStatus("Update downloaded. Restarting…");
+            setUpdateInstallStatus("Update downloaded. Restarting…");
             break;
         }
       });
-      setUpdateStatus("Update downloaded. Restarting…");
+      setUpdateInstallStatus("Update downloaded. Restarting…");
       await relaunch();
     } catch (err) {
       console.error("update download/install failed", err);
-      setUpdateStatus("Update failed. Try again later.");
+      setUpdateInstallStatus("Update failed. Try again later.");
     }
   } finally {
     updateInstallInFlight = false;
-    checkForUpdatesBtn.disabled = false;
-    installUpdateBtn.disabled = pendingUpdate === null;
+    syncUpdateUi();
   }
 }
 
 // Single writer for the always-on-top state shared by the header
-// button and the Settings checkbox: local var, header aria-pressed,
-// and the settings checkbox all move together, only here.
+// button and every Settings checkbox (inline panel + Advanced Options):
+// local var, header aria-pressed, and all checkboxes move together, only
+// here.
 function syncAlwaysOnTopUi(enabled: boolean): void {
   alwaysOnTop = enabled;
   alwaysOnTopBtn.setAttribute("aria-pressed", String(enabled));
-  alwaysOnTopToggle.checked = enabled;
+  alwaysOnTopToggles.forEach((toggle) => {
+    toggle.checked = enabled;
+  });
 }
 
 // Shared apply path for BOTH controls. The backend command applies the
@@ -1935,6 +2768,31 @@ async function applyAlwaysOnTop(enabled: boolean): Promise<void> {
     console.error("set_always_on_top failed", err);
     syncAlwaysOnTopUi(previous);
     setStatus("Could not change always-on-top setting");
+  }
+}
+
+// Single writer for the launch-at-login state shared by the inline
+// Settings checkbox and the Advanced Options checkbox: local var and
+// every mirror checkbox move together, only here.
+function syncAutostartUi(enabled: boolean): void {
+  autostartEnabled = enabled;
+  autostartToggles.forEach((toggle) => {
+    toggle.checked = enabled;
+  });
+}
+
+// Shared apply path for both autostart checkboxes: persist through the
+// backend, sync every mirror to the confirmed value on success, and roll
+// all mirrors back to the previous value on failure.
+async function applyAutostart(enabled: boolean): Promise<void> {
+  const previous = autostartEnabled;
+  try {
+    await invoke("apply_autostart", { enabled });
+    syncAutostartUi(enabled);
+    setStatus(enabled ? "Will launch at login" : "Launch at login off");
+  } catch (err) {
+    console.error("apply_autostart failed", err);
+    syncAutostartUi(previous);
   }
 }
 
@@ -2269,15 +3127,69 @@ function initSettingsHeightFallback(): void {
   }
 }
 
+// Single writer for the vault-path display in Advanced Options (the
+// only remaining .vault-path mirror now that the sidebar quick settings
+// no longer show the vault folder): the shortened display text and the
+// full-path tooltip update together. currentVaultPath is updated by
+// callers as before.
+function syncVaultPathUi(path: string): void {
+  const display = formatVaultDisplayPath(path);
+  vaultPathEls.forEach((pathEl) => {
+    pathEl.textContent = display;
+    pathEl.title = path;
+  });
+}
+
+function openVaultFolder(): void {
+  void invoke("open_vault").catch(() => undefined);
+}
+
+// Shared post-switch UI state for both "Change folder…" (set_vault)
+// and "Create new vault…" (create_vault): retain the resolved absolute
+// path, clear per-note/conflict state from the old vault, reload the
+// list, open the first note if any, and keep keyboard focus inside
+// Advanced Options when the switch started there.
+async function applyVaultSwitch(resolved: string): Promise<void> {
+  // Retain the full resolved absolute path for sidebar PDFs; every
+  // .vault-path mirror shows only the shortened display form.
+  currentVaultPath = resolved;
+  syncVaultPathUi(resolved);
+  currentFilename = null;
+  // The unsupported pane referred to the OLD vault; clear it
+  // explicitly rather than relying on refreshList's stale-entry
+  // cleanup (a same-named relative path may exist in the new vault).
+  clearUnsupportedFile();
+  saveGeneration++; // supersede any save still in flight for the old vault
+  conflictDiskContent = null;
+  conflictBanner.hidden = true;
+  await refreshList();
+  const first = firstNoteEntry(notes);
+  if (first) await openNote(first.relativePath);
+  // openNote focuses the editor; keep keyboard focus inside the dialog
+  // when the vault change was started from Advanced Options.
+  if (!advancedOptionsModal.hidden) focusAdvancedOptionsDialog();
+}
+
+async function changeVaultFolder(): Promise<void> {
+  const selected = await openDialog({ directory: true, multiple: false, title: "Choose vault folder" });
+  if (!selected || typeof selected !== "string") return;
+  try {
+    const resolved = await invoke<string>("set_vault", { path: selected });
+    await applyVaultSwitch(resolved);
+  } catch (err) {
+    console.error("set_vault failed", err);
+    setStatus("Could not change vault folder");
+  }
+}
+
 async function loadSettings(): Promise<void> {
   try {
     const settings = await invoke<ResolvedSettings>("get_settings");
     // Retain the full absolute path for building sidebar PDF paths;
-    // the element below only ever shows the shortened display form.
+    // every .vault-path mirror only ever shows the shortened display form.
     currentVaultPath = settings.vaultPath;
-    vaultPathEl.textContent = formatVaultDisplayPath(settings.vaultPath);
-    vaultPathEl.title = settings.vaultPath;
-    autostartToggle.checked = settings.autostart;
+    syncVaultPathUi(settings.vaultPath);
+    syncAutostartUi(settings.autostart === true);
     syncAlwaysOnTopUi(settings.alwaysOnTop === true);
     // Startup restore: animate:false so the persisted state appears
     // instantly on launch instead of sliding in.
@@ -2292,13 +3204,38 @@ async function loadSettings(): Promise<void> {
 
 async function init(): Promise<void> {
   syncNotePaneVisibility(); // startup: no note/PDF yet, so show the empty state
-  el<HTMLButtonElement>("new-note").addEventListener("click", () => void createNote());
+  initAdvancedOptionsModal();
+  statusbarCommandsLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    openAdvancedOptionsModal(statusbarCommandsLink, "commands");
+  });
+  newNoteBtn.addEventListener("click", () => void openNewFileModal(newNoteBtn));
   emptyCreateBtn.addEventListener("click", () => {
     setEmptyStateError(null);
-    void createNote();
+    void openNewFileModal(emptyCreateBtn);
   });
   emptyImportBtn.addEventListener("click", () => void importNote());
   emptyPdfBtn.addEventListener("click", () => void openPdfFromEmptyState());
+  newFileForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void submitNewFileModal();
+  });
+  newFileCancelBtn.addEventListener("click", () => {
+    if (!newFileSubmitting) closeNewFileModal();
+  });
+  newFileModal.addEventListener("click", (e) => {
+    if (e.target === newFileModal && !newFileSubmitting) closeNewFileModal();
+  });
+  newVaultForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void submitNewVaultModal();
+  });
+  newVaultCancelBtn.addEventListener("click", () => {
+    if (!newVaultSubmitting) closeNewVaultModal();
+  });
+  newVaultModal.addEventListener("click", (e) => {
+    if (e.target === newVaultModal && !newVaultSubmitting) closeNewVaultModal();
+  });
   searchEl.addEventListener("input", renderList);
 
   sidebarToggleBtn.addEventListener("click", () => {
@@ -2313,31 +3250,25 @@ async function init(): Promise<void> {
   });
 
   // Settings gear: one coherent click path (mouse and keyboard
-  // Enter/Space on the summary both surface as click). Engines with
-  // `interpolate-size` keep the exact previous behaviour — expanded:
-  // native details toggling drives the CSS height animation;
-  // collapsed: expand the sidebar first, then open (the body is
-  // hidden in the rail, so a plain toggle would flip `open`
-  // invisibly). Fallback engines (no `interpolate-size`) always
-  // preventDefault so native toggling cannot double-toggle against
-  // the JS animation: collapsed still expands first and then opens
-  // (animated, or instantly if the panel was already open, matching
-  // the native reveal), expanded toggles via the WAAPI helper.
+  // Enter/Space on the summary both surface as click). When the sidebar
+  // is collapsed, the summary opens the Advanced Options modal instead:
+  // the sidebar stays collapsed and the inline details.open state is
+  // left untouched (the body is hidden in the rail). Expanded, engines
+  // with `interpolate-size` keep the exact previous behaviour — native
+  // details toggling drives the CSS height animation; fallback engines
+  // (no `interpolate-size`) preventDefault so native toggling cannot
+  // double-toggle against the JS animation, and toggle via the WAAPI
+  // helper instead.
   initSettingsHeightFallback();
-  settingsPanel.querySelector("summary")?.addEventListener("click", async (e) => {
-    if (!settingsJsHeightFallback) {
-      if (!sidebarCollapsed) return;
-      e.preventDefault();
-      const applied = await applySidebarCollapsed(false);
-      if (applied && !sidebarCollapsed) settingsPanel.open = true;
-      return;
-    }
-    e.preventDefault();
+  const settingsSummary = settingsPanel.querySelector("summary");
+  settingsSummary?.addEventListener("click", (e) => {
     if (sidebarCollapsed) {
-      const applied = await applySidebarCollapsed(false);
-      if (applied && !sidebarCollapsed) setSettingsOpenAnimated(true);
+      e.preventDefault();
+      if (settingsSummary) openAdvancedOptionsModal(settingsSummary);
       return;
     }
+    if (!settingsJsHeightFallback) return;
+    e.preventDefault();
     toggleSettingsOpenAnimated();
   });
 
@@ -2545,35 +3476,16 @@ async function init(): Promise<void> {
     await flushSave({ force: true });
   });
 
-  el<HTMLButtonElement>("open-vault").addEventListener("click", () => {
-    void invoke("open_vault").catch(() => undefined);
+  document.querySelectorAll<HTMLButtonElement>(".open-vault-btn").forEach((btn) => {
+    btn.addEventListener("click", () => openVaultFolder());
   });
 
-  el<HTMLButtonElement>("change-vault").addEventListener("click", async () => {
-    const selected = await openDialog({ directory: true, multiple: false, title: "Choose vault folder" });
-    if (!selected || typeof selected !== "string") return;
-    try {
-      const resolved = await invoke<string>("set_vault", { path: selected });
-      // Retain the full resolved absolute path for sidebar PDFs; the
-      // element only shows the shortened display form.
-      currentVaultPath = resolved;
-      vaultPathEl.textContent = formatVaultDisplayPath(resolved);
-      vaultPathEl.title = resolved;
-      currentFilename = null;
-      // The unsupported pane referred to the OLD vault; clear it
-      // explicitly rather than relying on refreshList's stale-entry
-      // cleanup (a same-named relative path may exist in the new vault).
-      clearUnsupportedFile();
-      saveGeneration++; // supersede any save still in flight for the old vault
-      conflictDiskContent = null;
-      conflictBanner.hidden = true;
-      await refreshList();
-      const first = firstNoteEntry(notes);
-      if (first) await openNote(first.relativePath);
-    } catch (err) {
-      console.error("set_vault failed", err);
-      setStatus("Could not change vault folder");
-    }
+  document.querySelectorAll<HTMLButtonElement>(".change-vault-btn").forEach((btn) => {
+    btn.addEventListener("click", () => void changeVaultFolder());
+  });
+
+  createVaultBtns.forEach((btn) => {
+    btn.addEventListener("click", () => void startCreateVaultFlow(btn));
   });
 
   accentSwatches.forEach((btn) => {
@@ -2591,54 +3503,116 @@ async function init(): Promise<void> {
     });
   });
 
-  // Editor font size: `input` is live visual only (CSS var + slider +
-  // label via applyEditorFontSize, nothing persisted); `change` (drag
-  // release / keyboard commit) persists through the backend, applying
-  // its clamped return value, and rolls slider+label+var back together
-  // on failure. `change` events while a persist is in flight are
-  // ignored (see editorFontSizePersistInFlight) — sequential changes
-  // after completion persist normally, mirroring the accent handler.
-  editorFontSizeSlider.addEventListener("input", () => {
-    applyEditorFontSize(editorFontSizeSlider.valueAsNumber);
+  // Editor font size: `input` is live visual only (CSS var + every
+  // mirror slider + every value label via applyEditorFontSize, nothing
+  // persisted); `change` (drag release / keyboard commit) persists
+  // through the backend, applying its clamped return value, and rolls
+  // slider+label+var back together on failure. `change` events while a
+  // persist is in flight are ignored (see editorFontSizePersistInFlight)
+  // — sequential changes after completion persist normally, mirroring
+  // the accent handler.
+  editorFontSizeSliders.forEach((slider) => {
+    slider.addEventListener("input", () => {
+      applyEditorFontSize(slider.valueAsNumber);
+    });
+
+    slider.addEventListener("change", async () => {
+      if (editorFontSizePersistInFlight) return;
+      const previousPersisted = persistedEditorFontSize;
+      const current = applyEditorFontSize(slider.valueAsNumber);
+      if (current === previousPersisted) return;
+      editorFontSizePersistInFlight = true;
+      try {
+        const applied = await invoke<number>("set_editor_font_size", { fontSize: current });
+        persistedEditorFontSize = applyEditorFontSize(applied);
+      } catch (err) {
+        console.error("set_editor_font_size failed", err);
+        applyEditorFontSize(previousPersisted);
+      } finally {
+        editorFontSizePersistInFlight = false;
+      }
+    });
   });
 
-  editorFontSizeSlider.addEventListener("change", async () => {
-    if (editorFontSizePersistInFlight) return;
-    const previousPersisted = persistedEditorFontSize;
-    const current = applyEditorFontSize(editorFontSizeSlider.valueAsNumber);
-    if (current === previousPersisted) return;
-    editorFontSizePersistInFlight = true;
-    try {
-      const applied = await invoke<number>("set_editor_font_size", { fontSize: current });
-      persistedEditorFontSize = applyEditorFontSize(applied);
-    } catch (err) {
-      console.error("set_editor_font_size failed", err);
-      applyEditorFontSize(previousPersisted);
-    } finally {
-      editorFontSizePersistInFlight = false;
-    }
+  autostartToggles.forEach((toggle) => {
+    toggle.addEventListener("change", () => {
+      void applyAutostart(toggle.checked);
+    });
   });
 
-  autostartToggle.addEventListener("change", async () => {
-    const enabled = autostartToggle.checked;
-    try {
-      await invoke("apply_autostart", { enabled });
-      setStatus(enabled ? "Will launch at login" : "Launch at login off");
-    } catch (err) {
-      console.error("apply_autostart failed", err);
-      autostartToggle.checked = !enabled;
-    }
+  alwaysOnTopToggles.forEach((toggle) => {
+    toggle.addEventListener("change", () => {
+      void applyAlwaysOnTop(toggle.checked);
+    });
   });
 
-  alwaysOnTopToggle.addEventListener("change", () => {
-    void applyAlwaysOnTop(alwaysOnTopToggle.checked);
+  // Manual update checks; the silent startup check is scheduled at the
+  // end of init() once the rest of the UI has loaded.
+  checkForUpdatesBtns.forEach((btn) => {
+    btn.addEventListener("click", () => void checkForUpdates());
   });
-
-  // Manual update check only — deliberately no auto-check on startup.
-  checkForUpdatesBtn.addEventListener("click", () => void checkForUpdates());
-  installUpdateBtn.addEventListener("click", () => void installPendingUpdate());
+  installUpdateBtns.forEach((btn) => {
+    btn.addEventListener("click", () => void installPendingUpdate());
+  });
+  // Lower-right startup update notification: install reuses the shared
+  // updater flow; dismiss/close/Escape hide it without clearing the
+  // pending update, so Settings/Advanced Options can still install later.
+  updateNotificationInstallBtn.addEventListener("click", () =>
+    void installPendingUpdate(),
+  );
+  updateNotificationDismissBtn.addEventListener("click", dismissUpdateNotification);
+  updateNotificationCloseBtn.addEventListener("click", dismissUpdateNotification);
 
   document.addEventListener("keydown", (e) => {
+    // The new-vault modal may sit above Advanced Options and is the
+    // topmost dialog whenever open: Escape closes only it, Tab stays
+    // trapped inside, and no in-app shortcut reaches anything behind it.
+    if (!newVaultModal.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (!newVaultSubmitting) closeNewVaultModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        trapNewVaultModalFocus(e);
+        return;
+      }
+      return;
+    }
+    // The Advanced Options dialog owns the keyboard while it is open:
+    // Escape closes it, Tab stays trapped inside, and no in-app shortcut
+    // (Ctrl/Cmd+P/S/N etc.) reaches the note behind it.
+    if (!advancedOptionsModal.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeAdvancedOptionsModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        trapAdvancedOptionsFocus(e);
+        return;
+      }
+      return;
+    }
+    if (!newFileModal.hidden) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (!newFileSubmitting) closeNewFileModal();
+        return;
+      }
+      if (e.key === "Tab") {
+        trapNewFileModalFocus(e);
+        return;
+      }
+    }
+    // The corner update notification is a non-modal toast: Escape
+    // dismisses it once the full-screen dialogs above have had their own
+    // Escape handling.
+    if (!updateNotificationEl.hidden && e.key === "Escape") {
+      e.preventDefault();
+      dismissUpdateNotification();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
     const key = e.key.toLowerCase();
@@ -2686,6 +3660,10 @@ async function init(): Promise<void> {
   }
   initial ??= firstNoteEntry(notes)?.relativePath;
   if (initial) await openNote(initial);
+
+  // Non-blocking: schedule the silent update check only now that the
+  // initial settings, note list, and note/empty state are in place.
+  checkForUpdatesOnStartup();
 }
 
 void init().catch((err) => console.error("startup failed", err));

@@ -237,11 +237,15 @@ fn get_settings(
     })
 }
 
-#[tauri::command]
-fn set_vault(app: AppHandle, window: WebviewWindow, path: String) -> Result<String, String> {
+/// Repoint `window` at `new_vault` (which must already exist) and
+/// persist the resulting state. Shared by `set_vault` and `create_vault`
+/// so both follow identical watcher/metadata/settings semantics.
+fn apply_vault_path(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    new_vault: PathBuf,
+) -> Result<String, String> {
     let label = window.label().to_string();
-    let new_vault = PathBuf::from(&path);
-    std::fs::create_dir_all(&new_vault).map_err(|e| format!("create vault: {e}"))?;
     let state = app.state::<AppState>();
     // The caller's current vault, captured before repointing so a
     // sub-window can tell whether the shared `last_opened` belongs to
@@ -296,6 +300,24 @@ fn set_vault(app: AppHandle, window: WebviewWindow, path: String) -> Result<Stri
     };
     save_settings_preserving_default(&inner, &settings)?;
     Ok(new_vault.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn set_vault(app: AppHandle, window: WebviewWindow, path: String) -> Result<String, String> {
+    let new_vault = PathBuf::from(&path);
+    std::fs::create_dir_all(&new_vault).map_err(|e| format!("create vault: {e}"))?;
+    apply_vault_path(&app, &window, new_vault)
+}
+
+#[tauri::command]
+fn create_vault(
+    app: AppHandle,
+    window: WebviewWindow,
+    parent_path: String,
+    name: String,
+) -> Result<String, String> {
+    let new_vault = settings::create_vault_folder(Path::new(&parent_path), &name)?;
+    apply_vault_path(&app, &window, new_vault)
 }
 
 #[tauri::command]
@@ -357,6 +379,32 @@ fn create_note(window: WebviewWindow, state: tauri::State<'_, AppState>) -> Resu
         let _ = save_metadata(&inner);
     }
     Ok(filename)
+}
+
+#[tauri::command]
+fn supported_file_types() -> Vec<vault::FileTypeOption> {
+    vault::supported_file_types()
+}
+
+#[tauri::command]
+fn create_file(
+    window: WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    filename: String,
+) -> Result<String, String> {
+    let label = window.label().to_string();
+    let vault_path = {
+        let inner = state.inner.lock().map_err(|e| e.to_string())?;
+        vault_path_for_label(&inner, &label)
+    };
+    let created = vault::create_file(&vault_path, &filename)?;
+    {
+        let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
+        let key = stored_metadata_key(&inner, &label, &vault_path, &created);
+        inner.metadata.last_opened = Some(key);
+        let _ = save_metadata(&inner);
+    }
+    Ok(created)
 }
 
 #[tauri::command]
@@ -775,6 +823,35 @@ fn set_always_on_top(app: AppHandle, enabled: bool) -> Result<bool, String> {
 
 // ---------------- App setup ----------------
 
+/// Set the macOS Dock icon from the bundled `icon.icns` bytes, mirroring
+/// Tauri's dev-only `RunEvent::Ready` call. macOS 26 draws a legacy flat
+/// `.icns` bundle icon on a gray plate; assigning the same ICNS as an
+/// `NSImage` at runtime keeps the bundled release `.app` Dock icon
+/// matching `tauri dev` (raw yellow note art, no gray plate).
+/// Non-fatal: failures log and leave the bundle icon in place.
+#[cfg(target_os = "macos")]
+fn apply_macos_dock_icon() {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        eprintln!("apply dock icon skipped: not on the main thread");
+        return;
+    };
+    // Same ICNS bytes Tauri embeds for dev builds.
+    let bytes: &'static [u8] = include_bytes!("../icons/icon.icns");
+    let data = NSData::with_bytes(bytes);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        eprintln!("apply dock icon skipped: icon.icns did not decode as NSImage");
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: `sharedApplication` and the main-thread marker guarantee
+    // AppKit's main-thread requirement for `setApplicationIconImage:`.
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -791,6 +868,12 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            // macOS release parity with `tauri dev`: apply the bundled
+            // ICNS as the Dock icon so macOS 26 does not wrap the legacy
+            // bundle icon on a gray plate. Non-fatal (logs and continues).
+            #[cfg(target_os = "macos")]
+            apply_macos_dock_icon();
+
             // Tauri panics in its Ready handler on any setup() Err, so
             // app-data failures must degrade to a temp-dir fallback
             // (log-and-continue, like tray/watcher/shortcuts below)
@@ -911,10 +994,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             set_vault,
+            create_vault,
             list_notes,
             read_note,
             write_note,
             create_note,
+            supported_file_types,
+            create_file,
             import_note,
             read_pdf,
             delete_note,
