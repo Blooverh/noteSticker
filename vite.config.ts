@@ -22,7 +22,10 @@ export default defineConfig({
   build: {
     target:
       process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari14",
-    minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
+    // Boolean minify selects the bundler's default minifier: esbuild on Vite 6,
+    // oxc on Vite 8. Forcing "esbuild" breaks Vite 8 because esbuild is no longer
+    // bundled (vite:esbuild-transpile requires esbuild to be installed separately).
+    minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
   },
   test: {

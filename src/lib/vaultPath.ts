@@ -36,3 +36,28 @@ export function formatVaultDisplayPath(path: string): string {
 
   return segments.slice(-2).join(separator);
 }
+
+/**
+ * Validate and normalize a user-entered folder name for a new vault.
+ *
+ * Mirrors the backend `create_vault` rules exactly: trim surrounding
+ * whitespace, then reject
+ * - empty names,
+ * - `.` and `..`,
+ * - path separators (`/`, `\`),
+ * - NUL and other control characters,
+ * - Windows-reserved characters `< > : " | ? *`,
+ * - names ending with a dot,
+ * - names longer than 100 characters.
+ *
+ * Returns the trimmed folder name, or null when invalid.
+ */
+export function normalizeVaultFolderName(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (trimmed === "." || trimmed === "..") return null;
+  if (trimmed.endsWith(".")) return null;
+  if (/[\/\\<>:"|?*\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return null;
+  if (Array.from(trimmed).length > 100) return null;
+  return trimmed;
+}

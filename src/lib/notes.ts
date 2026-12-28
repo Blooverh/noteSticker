@@ -77,24 +77,26 @@ export function filterNotes(notes: NoteSummary[], query: string): NoteSummary[] 
 /**
  * Collapsed-rail labels, index-aligned with the input order: per-prefix
  * counters incremented in rendered order (e.g. [md, pdf, csv, pdf, dir]
- * -> [MD1, PDF1, CSV1, PDF2, DIR1]). Prefix is DIR for directories, MD
- * for notes, PDF for PDFs, otherwise the sanitized uppercase extension
- * ([A-Z0-9] only) or FILE when there is none.
+ * -> [MD1, PDF1, CSV1, PDF2, DIR1]). Prefix is DIR for directories, the
+ * sanitized uppercase note extension for notes (MD for .md, TXT for
+ * .txt; MD when the extension is missing), PDF for PDFs, otherwise the
+ * sanitized uppercase extension ([A-Z0-9] only) or FILE when there is
+ * none.
  */
 export function collapsedEntryLabels(entries: NoteSummary[]): string[] {
   const counters = new Map<string, number>();
   return entries.map((entry) => {
+    const sanitized = (entry.extension ?? "")
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, "");
     let prefix: string;
     if (entry.kind === "directory") {
       prefix = "DIR";
     } else if (entry.kind === "note") {
-      prefix = "MD";
+      prefix = sanitized || "MD";
     } else if (entry.kind === "pdf") {
       prefix = "PDF";
     } else {
-      const sanitized = (entry.extension ?? "")
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, "");
       prefix = sanitized || "FILE";
     }
     const next = (counters.get(prefix) ?? 0) + 1;
@@ -104,23 +106,31 @@ export function collapsedEntryLabels(entries: NoteSummary[]): string[] {
 }
 
 /**
- * Turn a user-typed name (with or without `.md`) into a safe filename:
- * strips directory components and characters illegal on Windows/macOS.
+ * Turn a user-typed name (with or without the selected extension) into a
+ * safe filename: strips directory components and characters illegal on
+ * Windows/macOS, then appends the chosen extension (default `.md`).
  * Returns null when nothing usable remains.
  */
-export function toSafeFilename(input: string): string | null {
-  const base = input
+export function toSafeFilename(input: string, extension = "md"): string | null {
+  const rawExtension = extension.trim().replace(/^\.+/, "").toLowerCase();
+  const ext = /^[a-z0-9]+$/.test(rawExtension) ? rawExtension : "md";
+  let base = input
     .split(/[\\/]/)
     .pop()
-    ?.replace(/\.md$/i, "")
-    .replace(/[<>:"/\\|?*]/g, "-")
-    .replace(/[\u0000-\u001f]/g, "")
+    ?.replace(/[<>:"/\\|?*]/g, "-")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
     .trim()
     .replace(/\.+$/, "")
     .trim();
+  if (!base) return null;
+  const suffix = `.${ext}`;
+  if (base.toLowerCase().endsWith(suffix)) {
+    base = base.slice(0, base.length - suffix.length);
+  }
+  base = base.replace(/\.+$/, "").trim();
   if (!base || base === "." || base === "..") return null;
-  return `${base.slice(0, 100)}.md`;
+  return `${base.slice(0, 100)}.${ext}`;
 }
 
 export function wordCount(content: string): number {

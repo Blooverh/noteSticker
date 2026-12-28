@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   downloadProgressText,
   formatUpdateAvailableText,
+  formatUpdateNotificationMessage,
   formatUpToDateText,
+  shouldShowUpdateNotification,
 } from "./updates";
 
 describe("downloadProgressText", () => {
@@ -71,5 +73,62 @@ describe("formatUpdateAvailableText", () => {
     expect(
       formatUpdateAvailableText({ version: "0.2.0", currentVersion: "  " }),
     ).toBe("Update available: 0.2.0");
+  });
+});
+
+describe("formatUpdateNotificationMessage", () => {
+  it("names both the available and current versions when known", () => {
+    expect(
+      formatUpdateNotificationMessage({ version: "0.2.0", currentVersion: "0.1.0" }),
+    ).toBe("Version 0.2.0 is available to download. You're on version 0.1.0.");
+  });
+
+  it("names only the available version when the current one is unknown", () => {
+    expect(formatUpdateNotificationMessage({ version: "0.2.0" })).toBe(
+      "Version 0.2.0 is available to download.",
+    );
+    expect(
+      formatUpdateNotificationMessage({ version: " 0.2.0 ", currentVersion: "  " }),
+    ).toBe("Version 0.2.0 is available to download.");
+  });
+
+  it("falls back to a generic message without an available version", () => {
+    expect(formatUpdateNotificationMessage({ currentVersion: "0.1.0" })).toBe(
+      "A new version is available to download. You're on version 0.1.0.",
+    );
+    expect(formatUpdateNotificationMessage({})).toBe(
+      "A new version is available to download.",
+    );
+    expect(
+      formatUpdateNotificationMessage({ version: null, currentVersion: undefined }),
+    ).toBe("A new version is available to download.");
+  });
+});
+
+describe("shouldShowUpdateNotification", () => {
+  const base = {
+    hasPendingUpdate: true,
+    announcedByStartup: true,
+    dismissed: false,
+  };
+
+  it("shows only for a pending update announced by the startup check", () => {
+    expect(shouldShowUpdateNotification(base)).toBe(true);
+  });
+
+  it("hides when no update is pending", () => {
+    expect(shouldShowUpdateNotification({ ...base, hasPendingUpdate: false })).toBe(
+      false,
+    );
+  });
+
+  it("never shows for manual-check updates (not announced by startup)", () => {
+    expect(shouldShowUpdateNotification({ ...base, announcedByStartup: false })).toBe(
+      false,
+    );
+  });
+
+  it("stays hidden after dismissal for the rest of the session", () => {
+    expect(shouldShowUpdateNotification({ ...base, dismissed: true })).toBe(false);
   });
 });

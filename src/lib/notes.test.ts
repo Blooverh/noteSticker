@@ -222,6 +222,23 @@ describe("collapsedEntryLabels", () => {
     expect(collapsedEntryLabels(entries)).toEqual(["AB1", "FILE1"]);
   });
 
+  it("labels .txt notes with TXT and counts per extension prefix", () => {
+    const entries = [
+      note({ relativePath: "a.md", kind: "note", extension: "md" }),
+      note({ relativePath: "b.txt", kind: "note", extension: "txt" }),
+      note({ relativePath: "c.txt", kind: "note", extension: "txt" }),
+      note({ relativePath: "d.md", kind: "note", extension: "md" }),
+      note({ relativePath: "e", kind: "note", extension: "" }),
+    ];
+    expect(collapsedEntryLabels(entries)).toEqual([
+      "MD1",
+      "TXT1",
+      "TXT2",
+      "MD2",
+      "MD3",
+    ]);
+  });
+
   it("returns an empty array for no entries", () => {
     expect(collapsedEntryLabels([])).toEqual([]);
   });
@@ -239,10 +256,19 @@ describe("toSafeFilename", () => {
     expect(toSafeFilename("C:\\notes\\todo")).toBe("todo.md");
   });
 
+  it("preserves a non-markdown extension when one is supplied", () => {
+    expect(toSafeFilename("todo", "txt")).toBe("todo.txt");
+    expect(toSafeFilename("todo.txt", "txt")).toBe("todo.txt");
+    expect(toSafeFilename("todo.TXT", ".TXT")).toBe("todo.txt");
+    expect(toSafeFilename("my note", "txt")).toBe("my note.txt");
+    expect(toSafeFilename("a".repeat(150), "txt")).toBe(`${"a".repeat(100)}.txt`);
+  });
+
   it("rejects empty results", () => {
     expect(toSafeFilename("   ")).toBeNull();
     expect(toSafeFilename("..")).toBeNull();
     expect(toSafeFilename("...")).toBeNull();
+    expect(toSafeFilename(".txt", "txt")).toBeNull();
   });
 });
 

@@ -14,19 +14,19 @@
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-markdown": "^6.3.2",
-    "@codemirror/view": "^6.44.3",
+    "@codemirror/view": "^6.44.4",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "codemirror": "^6.0.2",
-    "dompurify": "^3.2.6",
-    "marked": "^18.4.2",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.4",
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "typescript": "~7.0.2",
+    "typescript": "~7.1.2",
     "vite": "^6.3.5",
     "vitest": "^5.1.2"
   }

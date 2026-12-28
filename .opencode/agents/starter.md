@@ -33,8 +33,11 @@ reset the permission block to only the paths that service owns.
    it should also be selectable directly in a session.
 4. Replace the permission block: deny `edit: "*"` first, then allow only
    the owned paths. Add `shell` allows for that service's test commands.
-5. Never pin a `model` unless you mean it — omitting it inherits the session model.
-6. Verify: `git status` must NOT list your new file (it is gitignored;
+5. Keep the `TEMPLATE: shared branch / parallel sessions` section: every
+   service agent MUST preserve other sessions' uncommitted changes and
+   never revert, discard, or overwrite them.
+6. Never pin a `model` unless you mean it — omitting it inherits the session model.
+7. Verify: `git status` must NOT list your new file (it is gitignored;
    only `starter.md` is committed). `git check-ignore -v` confirms the rule.
 
 ## TEMPLATE: identity and scope
@@ -65,9 +68,28 @@ reset the permission block to only the paths that service owns.
   subject-only commits); every PR description must substantively describe
   the change, tests run, and follow-ups (per the PR template).
 
+## TEMPLATE: shared branch / parallel sessions
+
+- Multiple sessions (and their subagents) may work on the same branch and
+  working tree concurrently; treat existing uncommitted changes you did
+  not make as another session's in-progress work.
+- NEVER revert, discard, overwrite, reformat, or "clean up" changes you did
+  not make - even if they look unrelated, accidental, or wrong - unless
+  the user or orchestrator explicitly asks you to revert them. Never run
+  `git checkout --`, `git restore`, `git reset --hard`, `git stash`,
+  `git clean`, or equivalents on shared files.
+- Re-read a shared file before editing so concurrent edits are preserved;
+  if another session's changes conflict with your task, stop and report
+  the conflict instead of overwriting.
+- Only edit your owned paths; report needs outside them instead of editing.
+
 ---
 
 # Service skeletons — keep one, delete the rest, then fill it in
+
+Every new service agent MUST keep the shared-branch / parallel-sessions
+rule from the template above: preserve other sessions' uncommitted
+changes and never revert, discard, or overwrite them.
 
 ## Skeleton: vault-storage
 

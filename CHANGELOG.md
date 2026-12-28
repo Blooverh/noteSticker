@@ -27,9 +27,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Empty-state welcome in the main pane when no note is open (new vault,
   first launch): create a new note or import an existing `.md` file
   into the vault, from icon options in the editor area.
+- New File support: the sidebar "New Note" button is now "New file" and
+  opens a modal to type a file name and pick a supported file type
+  (initially Markdown `.md` and plain text `.txt`); `.txt` files are
+  supported for creating, reading, editing, renaming, listing, and
+  pinning alongside `.md`, driven by a shared supported-file-types
+  registry (Tauri commands `supported_file_types`, `create_file`) so
+  future formats extend the dropdown automatically.
+- Create new vault: a "Create new vault…" button in Settings and
+  Advanced Options → Vault & Storage opens a folder picker for the
+  parent/main directory, prompts for the vault folder name (default
+  `NoteSticker`), creates the new folder inside that parent without
+  overwriting existing entries, and switches NoteSticker to it (shared
+  vault-switch behavior with Change folder).
+- Advanced Options modal: opened from the Settings panel and the editor
+  statusbar "Commands" link, with a category sidebar (Appearance,
+  Vault & Storage, Window & Startup, Commands, Updates, About) that
+  consolidates every setting and shortcut reference; its controls stay
+  in sync with the quick settings panel, and the structure is
+  extensible for future settings.
+- Startup update notification: a silent update check runs on launch;
+  when a newer version is available, a lower-right corner notification
+  offers Download & Install or Later (nothing is shown when up to date
+  or offline).
+- macOS menu-bar tray icon now uses a dedicated template icon showing
+  the note's three horizontal lines, and the bundled macOS app Dock
+  icon matches dev rendering (raw note art instead of the macOS 26
+  legacy gray plate).
+
+### Changed
+
+- Sidebar cards now show a file-extension badge for every entry
+  (MD/PDF/CSV/DIR/FILE…) instead of the description snippet line.
+- Sidebar quick settings trimmed: the Vault folder block and
+  global-shortcuts hint are removed from the panel (still available in
+  Advanced Options → Vault & Storage / Commands).
+- Settings gear button hit area confined to the icon, and its rotation
+  animation plays on both expand and collapse.
 
 ### Fixed
 
+- Sidebar quick-settings and Advanced Options update and vault controls
+  stay in sync across both surfaces.
 - Removed the maintainer's personal username from frontend test fixture paths and a source comment (replaced with a generic placeholder); no behaviour change.
 
 ## [1.1.1] - 2026-12-24

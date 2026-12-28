@@ -1,14 +1,14 @@
-//! Vault storage service: one pure `.md` file per note.
+//! Vault storage service: one pure text file per note (`.md` or `.txt`).
 //!
 //! Invariants:
 //! - File content is exactly what the user typed (no frontmatter).
 //! - Writes are atomic (temp file in same dir + fsync + rename).
-//! - Filenames are strictly validated (single component, `.md`, no traversal);
-//!   existing notes are addressed by validated vault-relative paths so notes
-//!   in subdirectories work like root notes. New-note naming stays
-//!   single-component.
+//! - Filenames are strictly validated (single component, supported text
+//!   extension, no traversal); existing notes are addressed by validated
+//!   vault-relative paths so notes in subdirectories work like root notes.
+//!   New-note naming stays single-component.
 //! - Pinned/last-opened metadata lives in the app-data sidecar `metadata.json`,
-//!   never inside the `.md` files.
+//!   never inside the note files.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -42,17 +42,60 @@ pub struct NoteSummary {
     /// Vault-relative path with forward slashes, e.g. `Projects/idea.md`
     /// or `Projects` for a directory.
     pub relative_path: String,
-    /// One of `"note"` (.md), `"pdf"` (.pdf), `"file"` (any other file),
-    /// or `"directory"`.
+    /// One of `"note"` (supported editable text file: `.md`/`.txt`),
+    /// `"pdf"` (`.pdf`), `"file"` (any other file), or `"directory"`.
     pub kind: String,
-    /// Lowercase extension without a dot (e.g. `"md"`, `"pdf"`, `"csv"`,
-    /// `"gz"` for `a.tar.gz`); `""` for directories and extensionless files.
+    /// Lowercase extension without a dot (e.g. `"md"`, `"txt"`, `"pdf"`,
+    /// `"csv"`, `"gz"` for `a.tar.gz`); `""` for directories and
+    /// extensionless files.
     pub extension: String,
     pub title: String,
     pub snippet: String,
     /// Unix seconds.
     pub modified: Option<u64>,
     pub pinned: bool,
+}
+
+/// One selectable editable/readable text file type for the new-file UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTypeOption {
+    /// Lowercase extension without a leading dot (e.g. `"md"`).
+    pub extension: String,
+    /// Human-readable type label (e.g. `"Markdown"`).
+    pub label: String,
+}
+
+/// Single source of truth for supported editable/readable text file types,
+/// ordered as they should appear in the UI. Adding an entry here updates
+/// validation, listing, and [`supported_file_types`] together.
+pub const SUPPORTED_TEXT_FILE_TYPES: &[(&str, &str)] = &[("md", "Markdown"), ("txt", "Plain text")];
+
+/// Return the supported editable text file types in registry order.
+pub fn supported_file_types() -> Vec<FileTypeOption> {
+    SUPPORTED_TEXT_FILE_TYPES
+        .iter()
+        .map(|(extension, label)| FileTypeOption {
+            extension: (*extension).to_string(),
+            label: (*label).to_string(),
+        })
+        .collect()
+}
+
+/// Whether `ext` (bare extension without a dot) is a supported editable text
+/// file extension. Case-insensitive.
+pub fn is_supported_text_extension(ext: &str) -> bool {
+    SUPPORTED_TEXT_FILE_TYPES
+        .iter()
+        .any(|(supported, _)| ext.eq_ignore_ascii_case(supported))
+}
+
+fn supported_extensions_description() -> String {
+    SUPPORTED_TEXT_FILE_TYPES
+        .iter()
+        .map(|(extension, _)| format!(".{extension}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn load_metadata(path: &Path) -> Metadata {
@@ -94,8 +137,11 @@ pub fn validate_filename(name: &str) -> Result<String, String> {
         return Err("file name stem is invalid".into());
     }
     match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("md") => Ok(name.to_string()),
-        _ => Err("only .md files are supported".into()),
+        Some(ext) if is_supported_text_extension(ext) => Ok(name.to_string()),
+        _ => Err(format!(
+            "unsupported file type; supported extensions: {}",
+            supported_extensions_description()
+        )),
     }
 }
 
@@ -105,9 +151,10 @@ pub fn validate_filename(name: &str) -> Result<String, String> {
 /// joined path. Rejects empty/whitespace-only paths, absolute paths
 /// (leading `/` or `\`, or a drive prefix such as `C:`), and any component
 /// that is empty, `.`, `..`, hidden (starts with `.`), whitespace-only, or
-/// contains NUL. When `require_md` is set the final component must also be
-/// a valid `.md` name (same stem/extension rules as [`validate_filename`]).
-fn validate_relative_path(path: &str, require_md: bool) -> Result<String, String> {
+/// contains NUL. When `require_note` is set the final component must also be
+/// a valid supported text filename (same stem/extension rules as
+/// [`validate_filename`]).
+fn validate_relative_path(path: &str, require_note: bool) -> Result<String, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("path is empty".into());
@@ -137,20 +184,20 @@ fn validate_relative_path(path: &str, require_md: bool) -> Result<String, String
             return Err("path must not contain NUL".into());
         }
     }
-    if require_md {
+    if require_note {
         let final_component = components
             .last()
             .copied()
             .ok_or_else(|| "path is empty".to_string())?;
         // Reuse the single-component rules: non-empty (non-whitespace)
-        // stem and a `.md` extension (case-insensitive).
+        // stem and a supported text extension (case-insensitive).
         validate_filename(final_component)?;
     }
     Ok(components.join("/"))
 }
 
-/// Validate a vault-relative `.md` note path (subdirectories allowed) and
-/// return the canonical forward-slash joined path.
+/// Validate a vault-relative note path (supported text file, subdirectories
+/// allowed) and return the canonical forward-slash joined path.
 pub fn validate_relative_note_path(path: &str) -> Result<String, String> {
     validate_relative_path(path, true)
 }
@@ -207,7 +254,7 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
     })
 }
 
-/// Title is always the filename stem (filename without its final `.md`
+/// Title is always the filename stem (filename without its final
 /// extension), or `"Untitled"` if the stem is empty/missing. Content is
 /// ignored for title purposes.
 pub fn derive_title(_content: &str, filename: &str) -> String {
@@ -295,10 +342,12 @@ pub fn list_notes(vault: &Path, metadata: &Metadata) -> Result<Vec<NoteSummary>,
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                let kind = match extension.as_str() {
-                    "md" => "note",
-                    "pdf" => "pdf",
-                    _ => "file",
+                let kind = if is_supported_text_extension(&extension) {
+                    "note"
+                } else if extension == "pdf" {
+                    "pdf"
+                } else {
+                    "file"
                 };
                 let (title, snippet, pinned) = if kind == "note" {
                     let content = fs::read(&path)
@@ -351,7 +400,7 @@ pub fn write_note(vault: &Path, filename: &str, content: &str) -> Result<(), Str
     write_atomic(&path, content)
 }
 
-/// Create a new note with a timestamp filename. Returns the filename.
+/// Create a new timestamped Markdown quick note. Returns the filename.
 pub fn create_note(vault: &Path) -> Result<String, String> {
     fs::create_dir_all(vault).map_err(|e| format!("create vault: {e}"))?;
     let base = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
@@ -363,6 +412,21 @@ pub fn create_note(vault: &Path) -> Result<String, String> {
     }
     write_atomic(&vault.join(&filename), "# Untitled\n\n")?;
     Ok(filename)
+}
+
+/// Create a new empty file from a user-supplied filename (which includes its
+/// supported text extension). Returns the validated filename. The vault
+/// directory is created if needed, and an existing entry is never overwritten:
+/// creation fails with a clear error instead.
+pub fn create_file(vault: &Path, filename: &str) -> Result<String, String> {
+    let safe = validate_filename(filename)?;
+    fs::create_dir_all(vault).map_err(|e| format!("create vault {}: {e}", vault.display()))?;
+    let path = vault.join(&safe);
+    if fs::symlink_metadata(&path).is_ok() {
+        return Err(format!("a file named {safe} already exists"));
+    }
+    write_atomic(&path, "")?;
+    Ok(safe)
 }
 
 /// Sanitize an imported file's stem the way the frontend `toSafeFilename`

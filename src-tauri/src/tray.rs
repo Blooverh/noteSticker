@@ -145,21 +145,70 @@ pub fn build_tray(app: &AppHandle, autostart_enabled: bool) -> tauri::Result<()>
         });
     // Give the tray a real icon. Without `.icon(...)` the tray-icon crate
     // creates a blank/transparent native icon (clickable, with menu, but
-    // invisible) — confusingly paired with the config logo icon. Use the
-    // embedded default window icon (from the bundle icons at compile
-    // time, independent of the process cwd in dev runs).
+    // invisible) — confusingly paired with the config logo icon.
+    //
+    // macOS: use a dedicated template image (opaque black note body on a
+    // transparent background, with the three horizontal lines cut out as
+    // transparent alpha holes). Template images are drawn using only
+    // their alpha channel and recoloured by the system, so the shared
+    // colored app icon would collapse into a solid silhouette with the
+    // dark lines invisible. The template PNG is embedded at compile time
+    // via `include_image!`, so there is no runtime load failure path.
+    //
+    // Other OSes: keep the colored default window icon (embedded from
+    // the bundle icons at compile time, independent of the process cwd
+    // in dev runs).
+    #[cfg(target_os = "macos")]
+    {
+        tray_builder = tray_builder.icon_templated(TRAY_ICON_MACOS.clone());
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
-        #[cfg(target_os = "macos")]
-        {
-            tray_builder = tray_builder.icon_templated(icon.clone());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            tray_builder = tray_builder.icon(icon.clone());
-        }
+        tray_builder = tray_builder.icon(icon.clone());
     } else {
         eprintln!("NoteSticker tray: no default window icon available; tray icon will be blank");
     }
     tray_builder.build(app)?;
     Ok(())
+}
+
+/// macOS menu-bar template icon: 44x44 RGBA, opaque black note body with
+/// the three horizontal lines cut out as transparent alpha holes.
+/// Template images use only the alpha channel, so black ink on
+/// transparency is the standard macOS template source format.
+/// `static` (not `const`) so tests can read the embedded RGBA slice
+/// through `Image::rgba()`'s `&'static self` receiver.
+#[cfg(target_os = "macos")]
+static TRAY_ICON_MACOS: tauri::image::Image<'static> =
+    tauri::include_image!("./icons/tray-macos.png");
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::TRAY_ICON_MACOS;
+
+    #[test]
+    fn macos_tray_icon_is_44px_template() {
+        assert_eq!(TRAY_ICON_MACOS.width(), 44);
+        assert_eq!(TRAY_ICON_MACOS.height(), 44);
+        let rgba = TRAY_ICON_MACOS.rgba();
+        assert_eq!(rgba.len(), 44 * 44 * 4);
+        let mut transparent = 0usize;
+        let mut opaque = 0usize;
+        for px in rgba.chunks_exact(4) {
+            if px[3] == 0 {
+                transparent += 1;
+            } else {
+                assert_eq!(
+                    &px[..3],
+                    &[0, 0, 0],
+                    "template icon must be black ink with alpha coverage"
+                );
+                if px[3] == 255 {
+                    opaque += 1;
+                }
+            }
+        }
+        assert!(transparent > 0, "icon must have transparent outside/lines");
+        assert!(opaque > 0, "icon must have an opaque note body");
+    }
 }
