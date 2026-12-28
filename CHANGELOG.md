@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-28
+
 ### Added
 
 - Repository foundation: protected-`main` GitHub Flow workflow,
@@ -64,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Advanced Options → Vault & Storage / Commands).
 - Settings gear button hit area confined to the icon, and its rotation
   animation plays on both expand and collapse.
+- When the sidebar is collapsed, clicking the settings gear now opens
+  the Advanced Options modal instead of expanding the sidebar and the
+  inline Settings panel.
 
 ### Fixed
 
