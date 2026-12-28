@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(rgba.len(), 44 * 44 * 4);
         let mut transparent = 0usize;
         let mut opaque = 0usize;
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             if px[3] == 0 {
                 transparent += 1;
             } else {
